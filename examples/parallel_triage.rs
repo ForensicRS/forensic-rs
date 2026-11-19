@@ -28,15 +28,15 @@ use forensic_rs::prelude::*;
 // ===========================================================================
 
 fn mft_artifact() -> Artifact {
-    Artifact::Windows(WindowsArtifacts::MFT)
+    Artifact::from(WindowsArtifacts::MFT)
 }
 
 fn evt_artifact() -> Artifact {
-    Artifact::Windows(WindowsArtifacts::WinEvt(WindowsEvents::Unknown))
+    Artifact::from(WindowsArtifacts::WinEvt(WindowsEvents::Unknown))
 }
 
 fn autorun_artifact() -> Artifact {
-    Artifact::Windows(WindowsArtifacts::Registry(RegistryArtifacts::AutoRuns))
+    Artifact::from(WindowsArtifacts::Registry(RegistryArtifacts::AutoRuns))
 }
 
 // ===========================================================================

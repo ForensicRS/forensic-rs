@@ -3,27 +3,124 @@ use serde::{Deserialize, Deserializer, Serialize, de::Visitor};
 
 use crate::field::Text;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
-#[non_exhaustive]
-pub enum Artifact {
-    #[default]
-    Unknown,
-    Other(OtherOS),
-    Windows(WindowsArtifacts),
-    Linux(LinuxArtifacts),
-    MacOs(MacArtifacts),
-    Common(CommonArtifact),
+/// What kind of artifact a record came from: an open, `::`-separated name
+/// such as `"Windows::Registry::ShellBags"` or `"Linux::Log::auth"`.
+///
+/// The first segment is the platform (`Windows`, `Linux`, `MacOs`, `Common`,
+/// or any other), the rest is free-form. This is the string every record
+/// carries in `artifact.name`, and equality, ordering and hashing are on it.
+///
+/// It is not a closed set. The enums below ([`WindowsArtifacts`],
+/// [`RegistryArtifacts`], [`LinuxArtifacts`], ...) are the *well-known*
+/// names and convert with `.into()`; a crate with an artifact of its own
+/// names it with [`Artifact::from_static`] or [`Artifact::new`] and needs no
+/// change in forensic-rs.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Artifact(Text);
+
+impl Artifact {
+    /// An artifact of unknown kind.
+    pub const UNKNOWN: Artifact = Artifact(std::borrow::Cow::Borrowed("Unknown"));
+
+    /// A name known at compile time, allocation-free:
+    /// `const MY_ARTIFACT: Artifact = Artifact::from_static("Windows::Thing");`
+    pub const fn from_static(name: &'static str) -> Self {
+        Artifact(std::borrow::Cow::Borrowed(name))
+    }
+
+    /// A name as given. Use [`Artifact::parse`] to reject a malformed one.
+    pub fn new(name: impl Into<Text>) -> Self {
+        Artifact(name.into())
+    }
+
+    /// A name that is well formed: non-empty `::`-separated segments, none
+    /// empty and none with surrounding whitespace.
+    pub fn parse(name: impl Into<Text>) -> crate::err::ForensicResult<Self> {
+        let name = name.into();
+        if Self::is_well_formed(&name) {
+            Ok(Artifact(name))
+        } else {
+            Err(crate::err::ForensicError::invalid_format(
+                "artifact name",
+                format!("{name:?} is not `Segment::Segment...`"),
+            ))
+        }
+    }
+
+    fn is_well_formed(name: &str) -> bool {
+        !name.is_empty()
+            && name
+                .split("::")
+                .all(|seg| !seg.is_empty() && seg.trim() == seg && !seg.contains(':'))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The platform segment (`"Windows"`, `"Linux"`, ...): everything before
+    /// the first `::`.
+    pub fn platform(&self) -> &str {
+        self.0.split("::").next().unwrap_or("")
+    }
+
+    /// `true` when this artifact is `prefix` or below it, segment-wise:
+    /// `Windows::Registry::ShellBags` is under `Windows::Registry`, but
+    /// `Windows::RegistryX` is not.
+    pub fn is_under(&self, prefix: &Artifact) -> bool {
+        match self.0.strip_prefix(prefix.as_str()) {
+            Some(rest) => rest.is_empty() || rest.starts_with("::"),
+            None => false,
+        }
+    }
 }
+
+impl Default for Artifact {
+    fn default() -> Self {
+        Artifact::UNKNOWN
+    }
+}
+
 impl std::fmt::Display for Artifact {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Artifact::Unknown => write!(f, "Unknown"),
-            Artifact::Other(v) => write!(f, "{}", v),
-            Artifact::Windows(v) => write!(f, "Windows::{}", v),
-            Artifact::Linux(v) => write!(f, "Linux::{}", v),
-            Artifact::MacOs(v) => write!(f, "MacOs::{}", v),
-            Artifact::Common(v) => write!(f, "Common::{}", v),
-        }
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for Artifact {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<OtherOS> for Artifact {
+    fn from(value: OtherOS) -> Artifact {
+        Artifact(Text::Owned(value.to_string()))
+    }
+}
+impl From<LinuxArtifacts> for Artifact {
+    fn from(value: LinuxArtifacts) -> Artifact {
+        Artifact(Text::Owned(format!("Linux::{value}")))
+    }
+}
+impl From<MacArtifacts> for Artifact {
+    fn from(value: MacArtifacts) -> Artifact {
+        Artifact(Text::Owned(format!("MacOs::{value}")))
+    }
+}
+impl From<CommonArtifact> for Artifact {
+    fn from(value: CommonArtifact) -> Artifact {
+        Artifact(Text::Owned(format!("Common::{value}")))
+    }
+}
+impl From<WebBrowsingArtifact> for Artifact {
+    fn from(value: WebBrowsingArtifact) -> Artifact {
+        CommonArtifact::WebBrowsing(value).into()
+    }
+}
+impl From<LinuxService> for Artifact {
+    fn from(value: LinuxService) -> Artifact {
+        LinuxArtifacts::Service(value).into()
     }
 }
 
@@ -219,17 +316,17 @@ pub enum WebBrowsingArtifact {
 
 impl From<WindowsArtifacts> for Artifact {
     fn from(value: WindowsArtifacts) -> Artifact {
-        Artifact::Windows(value)
+        Artifact(Text::Owned(format!("Windows::{value}")))
     }
 }
 impl From<RegistryArtifacts> for Artifact {
     fn from(value: RegistryArtifacts) -> Artifact {
-        Artifact::Windows(WindowsArtifacts::Registry(value))
+        WindowsArtifacts::Registry(value).into()
     }
 }
 impl From<WindowsEvents> for Artifact {
     fn from(value: WindowsEvents) -> Artifact {
-        Artifact::Windows(WindowsArtifacts::WinEvt(value))
+        WindowsArtifacts::WinEvt(value).into()
     }
 }
 
@@ -243,6 +340,26 @@ impl From<String> for RegistryArtifacts {
         RegistryArtifacts::Other(value)
     }
 }
+impl WindowsEvents {
+    /// The well-known event-log artifact a record from `channel` belongs to;
+    /// any other channel is `Other(channel)`. Classification only: the
+    /// channel itself is kept verbatim on the record.
+    pub fn from_channel(channel: &str) -> WindowsEvents {
+        match channel {
+            "Application" => WindowsEvents::Application,
+            "Security" => WindowsEvents::Security,
+            "Setup" => WindowsEvents::Setup,
+            "System" => WindowsEvents::System,
+            "Microsoft-Windows-Sysmon/Operational" => WindowsEvents::Sysmon,
+            "Microsoft-Windows-PowerShell/Admin"
+            | "Microsoft-Windows-PowerShell/Operational"
+            | "PowerShellCore/Operational"
+            | "Windows PowerShell" => WindowsEvents::PowerShell,
+            other => WindowsEvents::Other(other.to_string()),
+        }
+    }
+}
+
 impl From<String> for WindowsEvents {
     fn from(value: String) -> WindowsEvents {
         WindowsEvents::Other(value)
@@ -517,7 +634,7 @@ impl<'de> Visitor<'de> for ArtifactVisitor {
     where
         E: serde::de::Error,
     {
-        Ok(artifact_from_str(v))
+        Ok(Artifact::new(v.to_string()))
     }
     fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E>
     where
@@ -716,20 +833,6 @@ impl<'de> Visitor<'de> for MacOsArtifactVisitor {
     }
 }
 
-pub fn artifact_from_str(txt: &str) -> Artifact {
-    let (os, artifact) = match txt.split_once("::") {
-        Some(v) => v,
-        None => return Artifact::Unknown,
-    };
-    match os {
-        "Unknown" => Artifact::Unknown,
-        "Windows" => Artifact::Windows(windows_artifacts_from_str(artifact)),
-        "Linux" => Artifact::Linux(linux_artifacts_from_str(artifact)),
-        "MacOs" => Artifact::MacOs(mac_artifact_from_str(artifact)),
-        "Common" => Artifact::Common(common_artifact_from_str(artifact)),
-        _ => Artifact::Other(other_artifact_from_str(txt)),
-    }
-}
 pub fn windows_artifacts_from_str(txt: &str) -> WindowsArtifacts {
     let (artifact, subartifact) = match txt.find("::") {
         Some(v) => (&txt[0..v], &txt[v + 2..]),
@@ -892,17 +995,17 @@ pub fn other_artifact_from_str(txt: &str) -> OtherOS {
 
 impl From<&str> for Artifact {
     fn from(txt: &str) -> Self {
-        artifact_from_str(txt)
+        Artifact::new(txt.to_string())
     }
 }
 impl From<&String> for Artifact {
     fn from(txt: &String) -> Self {
-        artifact_from_str(txt)
+        Artifact::new(txt.clone())
     }
 }
 impl From<String> for Artifact {
     fn from(txt: String) -> Self {
-        artifact_from_str(&txt)
+        Artifact::new(txt)
     }
 }
 
@@ -912,33 +1015,33 @@ mod tests {
 
     fn roundtrip(artifact: Artifact) {
         let text = artifact.to_string();
-        let parsed = artifact_from_str(&text);
+        let parsed = Artifact::parse(text.clone()).expect("well formed");
         assert_eq!(artifact, parsed, "round-trip failed for {text:?}");
     }
 
     #[test]
     fn windows_variants_roundtrip() {
-        roundtrip(Artifact::Windows(WindowsArtifacts::MFT));
-        roundtrip(Artifact::Windows(WindowsArtifacts::Prefetch));
-        roundtrip(Artifact::Windows(WindowsArtifacts::UAL));
-        roundtrip(Artifact::Windows(WindowsArtifacts::Clipboard));
-        roundtrip(Artifact::Windows(WindowsArtifacts::ScheduledTasks));
-        roundtrip(Artifact::Windows(WindowsArtifacts::GPO));
-        roundtrip(Artifact::Windows(WindowsArtifacts::SRU));
-        roundtrip(Artifact::Windows(WindowsArtifacts::Startup));
-        roundtrip(Artifact::Windows(WindowsArtifacts::RecycleBin));
-        roundtrip(Artifact::Windows(WindowsArtifacts::JumpLists));
-        roundtrip(Artifact::Windows(WindowsArtifacts::LnkFiles));
-        roundtrip(Artifact::Windows(WindowsArtifacts::Bits));
-        roundtrip(Artifact::Windows(WindowsArtifacts::WmiRepository));
-        roundtrip(Artifact::Windows(WindowsArtifacts::PowerShellHistory));
-        roundtrip(Artifact::Windows(WindowsArtifacts::RdpCache));
-        roundtrip(Artifact::Windows(WindowsArtifacts::Timeline));
-        roundtrip(Artifact::Windows(WindowsArtifacts::I30));
-        roundtrip(Artifact::Windows(WindowsArtifacts::UsnJrnl));
-        roundtrip(Artifact::Windows(WindowsArtifacts::Secure));
-        roundtrip(Artifact::Windows(WindowsArtifacts::Unknown));
-        roundtrip(Artifact::Windows(WindowsArtifacts::Other(
+        roundtrip(Artifact::from(WindowsArtifacts::MFT));
+        roundtrip(Artifact::from(WindowsArtifacts::Prefetch));
+        roundtrip(Artifact::from(WindowsArtifacts::UAL));
+        roundtrip(Artifact::from(WindowsArtifacts::Clipboard));
+        roundtrip(Artifact::from(WindowsArtifacts::ScheduledTasks));
+        roundtrip(Artifact::from(WindowsArtifacts::GPO));
+        roundtrip(Artifact::from(WindowsArtifacts::SRU));
+        roundtrip(Artifact::from(WindowsArtifacts::Startup));
+        roundtrip(Artifact::from(WindowsArtifacts::RecycleBin));
+        roundtrip(Artifact::from(WindowsArtifacts::JumpLists));
+        roundtrip(Artifact::from(WindowsArtifacts::LnkFiles));
+        roundtrip(Artifact::from(WindowsArtifacts::Bits));
+        roundtrip(Artifact::from(WindowsArtifacts::WmiRepository));
+        roundtrip(Artifact::from(WindowsArtifacts::PowerShellHistory));
+        roundtrip(Artifact::from(WindowsArtifacts::RdpCache));
+        roundtrip(Artifact::from(WindowsArtifacts::Timeline));
+        roundtrip(Artifact::from(WindowsArtifacts::I30));
+        roundtrip(Artifact::from(WindowsArtifacts::UsnJrnl));
+        roundtrip(Artifact::from(WindowsArtifacts::Secure));
+        roundtrip(Artifact::from(WindowsArtifacts::Unknown));
+        roundtrip(Artifact::from(WindowsArtifacts::Other(
             "CustomThing".to_string(),
         )));
     }
@@ -976,64 +1079,62 @@ mod tests {
 
     #[test]
     fn linux_variants_roundtrip() {
-        roundtrip(Artifact::Linux(LinuxArtifacts::Log("auth.log".to_string())));
-        roundtrip(Artifact::Linux(LinuxArtifacts::ShellHistory(
+        roundtrip(Artifact::from(LinuxArtifacts::Log("auth.log".to_string())));
+        roundtrip(Artifact::from(LinuxArtifacts::ShellHistory(
             "bash".to_string(),
         )));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Cron("root".to_string())));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Service(LinuxService::SysV)));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Service(
-            LinuxService::InitD,
-        )));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Service(
+        roundtrip(Artifact::from(LinuxArtifacts::Cron("root".to_string())));
+        roundtrip(Artifact::from(LinuxArtifacts::Service(LinuxService::SysV)));
+        roundtrip(Artifact::from(LinuxArtifacts::Service(LinuxService::InitD)));
+        roundtrip(Artifact::from(LinuxArtifacts::Service(
             LinuxService::SystemD,
         )));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Service(
+        roundtrip(Artifact::from(LinuxArtifacts::Service(
             LinuxService::Other("upstart".to_string()),
         )));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Journal));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Accounts));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Ssh));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Utmp));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Audit));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Packages));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Unknown));
-        roundtrip(Artifact::Linux(LinuxArtifacts::Other("docker".to_string())));
+        roundtrip(Artifact::from(LinuxArtifacts::Journal));
+        roundtrip(Artifact::from(LinuxArtifacts::Accounts));
+        roundtrip(Artifact::from(LinuxArtifacts::Ssh));
+        roundtrip(Artifact::from(LinuxArtifacts::Utmp));
+        roundtrip(Artifact::from(LinuxArtifacts::Audit));
+        roundtrip(Artifact::from(LinuxArtifacts::Packages));
+        roundtrip(Artifact::from(LinuxArtifacts::Unknown));
+        roundtrip(Artifact::from(LinuxArtifacts::Other("docker".to_string())));
     }
 
     #[test]
     fn mac_variants_roundtrip() {
-        roundtrip(Artifact::MacOs(MacArtifacts::FsEvents));
-        roundtrip(Artifact::MacOs(MacArtifacts::Spotlight));
-        roundtrip(Artifact::MacOs(MacArtifacts::UnifiedLogs));
-        roundtrip(Artifact::MacOs(MacArtifacts::Tcc));
-        roundtrip(Artifact::MacOs(MacArtifacts::LaunchAgents));
-        roundtrip(Artifact::MacOs(MacArtifacts::LaunchDaemons));
-        roundtrip(Artifact::MacOs(MacArtifacts::KnowledgeC));
-        roundtrip(Artifact::MacOs(MacArtifacts::Unknown));
-        roundtrip(Artifact::MacOs(MacArtifacts::Other(
+        roundtrip(Artifact::from(MacArtifacts::FsEvents));
+        roundtrip(Artifact::from(MacArtifacts::Spotlight));
+        roundtrip(Artifact::from(MacArtifacts::UnifiedLogs));
+        roundtrip(Artifact::from(MacArtifacts::Tcc));
+        roundtrip(Artifact::from(MacArtifacts::LaunchAgents));
+        roundtrip(Artifact::from(MacArtifacts::LaunchDaemons));
+        roundtrip(Artifact::from(MacArtifacts::KnowledgeC));
+        roundtrip(Artifact::from(MacArtifacts::Unknown));
+        roundtrip(Artifact::from(MacArtifacts::Other(
             "QuarantineEvents".to_string(),
         )));
     }
 
     #[test]
     fn common_variants_roundtrip() {
-        roundtrip(Artifact::Common(CommonArtifact::WebBrowsing(
+        roundtrip(Artifact::from(CommonArtifact::WebBrowsing(
             WebBrowsingArtifact::BrowserHistory,
         )));
-        roundtrip(Artifact::Common(CommonArtifact::WebBrowsing(
+        roundtrip(Artifact::from(CommonArtifact::WebBrowsing(
             WebBrowsingArtifact::Cookie,
         )));
-        roundtrip(Artifact::Common(CommonArtifact::ContainerInventory));
-        roundtrip(Artifact::Common(CommonArtifact::Unknown));
-        roundtrip(Artifact::Common(CommonArtifact::Other(
+        roundtrip(Artifact::from(CommonArtifact::ContainerInventory));
+        roundtrip(Artifact::from(CommonArtifact::Unknown));
+        roundtrip(Artifact::from(CommonArtifact::Other(
             "CloudSync".to_string(),
         )));
     }
 
     #[test]
     fn top_level_unknown_roundtrips() {
-        roundtrip(Artifact::Unknown);
+        roundtrip(Artifact::UNKNOWN);
     }
 
     // Regression tests for the specific round-trip bugs fixed alongside this
@@ -1044,10 +1145,10 @@ mod tests {
         // `artifact_from_str` only recognized the `"MacOs::"` tag, so every
         // macOS artifact silently round-tripped into `Artifact::Other` instead
         // of `Artifact::MacOs`.
-        let artifact = Artifact::MacOs(MacArtifacts::FsEvents);
+        let artifact = Artifact::from(MacArtifacts::FsEvents);
         let text = artifact.to_string();
         assert_eq!(text, "MacOs::FsEvents");
-        assert_eq!(artifact_from_str(&text), artifact);
+        assert_eq!(Artifact::new(text.to_string()), artifact);
     }
 
     #[test]
@@ -1059,38 +1160,38 @@ mod tests {
     #[test]
     fn linux_unknown_display_is_plain_unknown() {
         assert_eq!(
-            Artifact::Linux(LinuxArtifacts::Unknown).to_string(),
+            Artifact::from(LinuxArtifacts::Unknown).to_string(),
             "Linux::Unknown"
         );
     }
 
     #[test]
     fn linux_service_roundtrips_through_display() {
-        let artifact = Artifact::Linux(LinuxArtifacts::Service(LinuxService::SystemD));
+        let artifact = Artifact::from(LinuxArtifacts::Service(LinuxService::SystemD));
         assert_eq!(artifact.to_string(), "Linux::Service::SystemD");
-        assert_eq!(artifact_from_str(&artifact.to_string()), artifact);
+        assert_eq!(Artifact::new(artifact.to_string().to_string()), artifact);
     }
 
     #[test]
     fn windows_other_survives_roundtrip_without_double_colon() {
-        let artifact = Artifact::Windows(WindowsArtifacts::Other("VendorTool".to_string()));
+        let artifact = Artifact::from(WindowsArtifacts::Other("VendorTool".to_string()));
         let text = artifact.to_string();
         assert_eq!(text, "Windows::VendorTool");
-        assert_eq!(artifact_from_str(&text), artifact);
+        assert_eq!(Artifact::new(text.to_string()), artifact);
     }
 
     #[test]
     fn common_other_survives_roundtrip_without_double_colon() {
-        let artifact = Artifact::Common(CommonArtifact::Other("CloudSync".to_string()));
+        let artifact = Artifact::from(CommonArtifact::Other("CloudSync".to_string()));
         let text = artifact.to_string();
-        assert_eq!(artifact_from_str(&text), artifact);
+        assert_eq!(Artifact::new(text.to_string()), artifact);
     }
 
     #[test]
     fn linux_other_survives_roundtrip_without_double_colon() {
-        let artifact = Artifact::Linux(LinuxArtifacts::Other("docker".to_string()));
+        let artifact = Artifact::from(LinuxArtifacts::Other("docker".to_string()));
         let text = artifact.to_string();
-        assert_eq!(artifact_from_str(&text), artifact);
+        assert_eq!(Artifact::new(text.to_string()), artifact);
     }
 
     #[test]
@@ -1102,7 +1203,7 @@ mod tests {
     #[cfg(feature = "serde")]
     #[test]
     fn serde_json_roundtrip() {
-        let artifact = Artifact::MacOs(MacArtifacts::Tcc);
+        let artifact = Artifact::from(MacArtifacts::Tcc);
         let json = serde_json::to_string(&artifact).expect("serialize");
         let parsed: Artifact = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(parsed, artifact);

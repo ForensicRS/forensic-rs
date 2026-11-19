@@ -482,13 +482,13 @@ mod tests {
         let one_item = || {
             vec![Ok(ForensicData::new(
                 "host1",
-                Artifact::Unknown,
+                Artifact::UNKNOWN,
                 test_provenance_id(),
             ))]
         };
         let batch: Vec<Arc<dyn crate::traits::forensic::ArtifactParserFactory>> = vec![
-            Arc::new(mock_parser(one_item(), Artifact::Unknown).build()),
-            Arc::new(mock_parser(one_item(), Artifact::Unknown).build()),
+            Arc::new(mock_parser(one_item(), Artifact::UNKNOWN).build()),
+            Arc::new(mock_parser(one_item(), Artifact::UNKNOWN).build()),
         ];
         let mut pipeline = TriagePipeline::builder().parsers(batch).build().unwrap();
         let sources = test_sources();
@@ -513,11 +513,11 @@ mod tests {
     fn should_enrich_data() {
         let items = vec![Ok(ForensicData::new(
             "host1",
-            Artifact::Unknown,
+            Artifact::UNKNOWN,
             test_provenance_id(),
         ))];
         let mut pipeline = TriagePipeline::builder()
-            .parser(Arc::new(mock_parser(items, Artifact::Unknown).build()))
+            .parser(Arc::new(mock_parser(items, Artifact::UNKNOWN).build()))
             .enricher(Box::new(TagEnricher {
                 tag_key: "enriched",
                 tag_value: "yes",
@@ -534,11 +534,11 @@ mod tests {
     fn should_produce_findings_on_finalize() {
         let items = vec![Ok(ForensicData::new(
             "host1",
-            Artifact::Unknown,
+            Artifact::UNKNOWN,
             test_provenance_id(),
         ))];
         let mut pipeline = TriagePipeline::builder()
-            .parser(Arc::new(mock_parser(items, Artifact::Unknown).build()))
+            .parser(Arc::new(mock_parser(items, Artifact::UNKNOWN).build()))
             .analyzer(Box::new(CountAnalyzer::new(5))) // threshold=5, only 1 record → finding
             .build()
             .unwrap();
@@ -554,13 +554,13 @@ mod tests {
             let one = || {
                 vec![Ok(ForensicData::new(
                     "host1",
-                    Artifact::Unknown,
+                    Artifact::UNKNOWN,
                     test_provenance_id(),
                 ))]
             };
             let mut pipeline = TriagePipeline::builder()
-                .parser(Arc::new(mock_parser(one(), Artifact::Unknown).build()))
-                .parser(Arc::new(mock_parser(one(), Artifact::Unknown).build()))
+                .parser(Arc::new(mock_parser(one(), Artifact::UNKNOWN).build()))
+                .parser(Arc::new(mock_parser(one(), Artifact::UNKNOWN).build()))
                 .analyzer(Box::new(CountAnalyzer::new(threshold)))
                 .build()
                 .unwrap();
@@ -579,19 +579,19 @@ mod tests {
         let items = vec![
             Ok(ForensicData::new(
                 "host1",
-                Artifact::Unknown,
+                Artifact::UNKNOWN,
                 test_provenance_id(),
             )),
             Ok(ForensicData::new(
                 "host1",
-                Artifact::Unknown,
+                Artifact::UNKNOWN,
                 test_provenance_id(),
             )),
         ];
 
         // FindingCollector is a stats-only sink — it counts findings by severity.
         let mut pipeline = TriagePipeline::builder()
-            .parser(Arc::new(mock_parser(items, Artifact::Unknown).build()))
+            .parser(Arc::new(mock_parser(items, Artifact::UNKNOWN).build()))
             .analyzer(Box::new(CountAnalyzer::new(10)))
             .sink(Box::new(FindingCollector::new()))
             .build()
@@ -607,7 +607,7 @@ mod tests {
         let items: Vec<ForensicResult<ForensicData>> = vec![
             Ok(ForensicData::new(
                 "host1",
-                Artifact::Unknown,
+                Artifact::UNKNOWN,
                 test_provenance_id(),
             )),
             Err(ForensicError::missing_data(
@@ -616,12 +616,12 @@ mod tests {
             )),
             Ok(ForensicData::new(
                 "host1",
-                Artifact::Unknown,
+                Artifact::UNKNOWN,
                 test_provenance_id(),
             )),
         ];
         let mut pipeline = TriagePipeline::builder()
-            .parser(Arc::new(mock_parser(items, Artifact::Unknown).build()))
+            .parser(Arc::new(mock_parser(items, Artifact::UNKNOWN).build()))
             .on_parser_error(ErrorAction::Continue)
             .build()
             .unwrap();
@@ -636,7 +636,7 @@ mod tests {
         let items: Vec<ForensicResult<ForensicData>> = vec![
             Ok(ForensicData::new(
                 "host1",
-                Artifact::Unknown,
+                Artifact::UNKNOWN,
                 test_provenance_id(),
             )),
             Err(ForensicError::missing_data(
@@ -645,12 +645,12 @@ mod tests {
             )),
             Ok(ForensicData::new(
                 "host1",
-                Artifact::Unknown,
+                Artifact::UNKNOWN,
                 test_provenance_id(),
             )),
         ];
         let mut pipeline = TriagePipeline::builder()
-            .parser(Arc::new(mock_parser(items, Artifact::Unknown).build()))
+            .parser(Arc::new(mock_parser(items, Artifact::UNKNOWN).build()))
             .on_parser_error(ErrorAction::Halt)
             .build()
             .unwrap();
@@ -661,14 +661,14 @@ mod tests {
 
     #[test]
     fn should_use_timeline_sink() {
-        let mut data1 = ForensicData::new("host1", Artifact::Unknown, test_provenance_id());
+        let mut data1 = ForensicData::new("host1", Artifact::UNKNOWN, test_provenance_id());
         data1.add_field(
             "@timestamp",
             Field::Date(
                 crate::utils::time::Filetime::with_ymd_and_hms(2024, 6, 15, 10, 30, 0, 0).into(),
             ),
         );
-        let mut data2 = ForensicData::new("host1", Artifact::Unknown, test_provenance_id());
+        let mut data2 = ForensicData::new("host1", Artifact::UNKNOWN, test_provenance_id());
         data2.add_field(
             "@timestamp",
             Field::Date(
@@ -678,7 +678,7 @@ mod tests {
 
         let mut pipeline = TriagePipeline::builder()
             .parser(Arc::new(
-                mock_parser(vec![Ok(data1), Ok(data2)], Artifact::Unknown).build(),
+                mock_parser(vec![Ok(data1), Ok(data2)], Artifact::UNKNOWN).build(),
             ))
             .sink(Box::new(TimelineSink::new("@timestamp")))
             .build()
@@ -725,7 +725,7 @@ mod tests {
             )), // should match
         ];
         let mut pipeline = TriagePipeline::builder()
-            .parser(Arc::new(mock_parser(items, Artifact::Unknown).build()))
+            .parser(Arc::new(mock_parser(items, Artifact::UNKNOWN).build()))
             .analyzer(Box::new(WinEvtOnlyAnalyzer { seen: 0 }))
             .build()
             .unwrap();
@@ -745,7 +745,7 @@ mod tests {
         // the pipeline's per-parser `AnomalyTally` lowering it at exhaustion.
         use crate::provenance::{Anomalies, AnomalyFlags, Parsed};
 
-        let mut data = ForensicData::new("host1", Artifact::Unknown, test_provenance_id());
+        let mut data = ForensicData::new("host1", Artifact::UNKNOWN, test_provenance_id());
         let mut anomalies = Anomalies::empty();
         anomalies.add(AnomalyFlags::CHECKSUM_MISMATCH);
         let parsed = Parsed::with_anomalies(42u64, anomalies, test_provenance_id());
@@ -753,7 +753,7 @@ mod tests {
 
         let items = vec![Ok(data)];
         let mut pipeline = TriagePipeline::builder()
-            .parser(Arc::new(mock_parser(items, Artifact::Unknown).build()))
+            .parser(Arc::new(mock_parser(items, Artifact::UNKNOWN).build()))
             .sink(Box::new(FindingCollector::new()))
             .build()
             .unwrap();
@@ -802,11 +802,11 @@ mod tests {
 
         let items = vec![Ok(ForensicData::new(
             "host1",
-            Artifact::Unknown,
+            Artifact::UNKNOWN,
             test_provenance_id(),
         ))];
         let mut pipeline = TriagePipeline::builder()
-            .parser(Arc::new(mock_parser(items, Artifact::Unknown).build()))
+            .parser(Arc::new(mock_parser(items, Artifact::UNKNOWN).build()))
             .analyzer(Box::new(PushThenFailAnalyzer))
             .sink(Box::new(FindingCollector::new()))
             .build()
@@ -848,7 +848,7 @@ mod tests {
                     "Proves the provenance enforcement boundary end-to-end",
                     "0.0.0",
                 )
-                .with_artifacts(vec![Artifact::Unknown]),
+                .with_artifacts(vec![Artifact::UNKNOWN]),
                 remaining,
             }
         }
@@ -863,7 +863,7 @@ mod tests {
             let remaining = self.remaining;
             Ok(ParserRun::pull((0..remaining).map(move |_| {
                 let provenance = source.mint(Acquisition::ImageRead, Recovery::Allocated);
-                Ok(ForensicData::new("host", Artifact::Unknown, provenance))
+                Ok(ForensicData::new("host", Artifact::UNKNOWN, provenance))
             })))
         }
     }
@@ -950,11 +950,11 @@ mod tests {
 
         let items = vec![Ok(ForensicData::new(
             "host1",
-            Artifact::Unknown,
+            Artifact::UNKNOWN,
             test_provenance_id(),
         ))];
         let mut pipeline = TriagePipeline::builder()
-            .parser(Arc::new(mock_parser(items, Artifact::Unknown).build()))
+            .parser(Arc::new(mock_parser(items, Artifact::UNKNOWN).build()))
             .analyzer(Box::new(NestedPathReadingAnalyzer {
                 path: "report.doc/Macros/VBA/Module1",
                 expected: b"Sub Foo()\nEnd Sub\n",

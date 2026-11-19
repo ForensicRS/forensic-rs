@@ -83,7 +83,7 @@ impl Default for ContainerInventoryParser {
             )
             // Never leave this empty: an empty list means "every artifact", which would inject
             // this parser into every auto-matched `AnalysisModule`.
-            .with_artifacts(&[Artifact::Common(CommonArtifact::ContainerInventory)][..]),
+            .with_artifacts(vec![Artifact::from(CommonArtifact::ContainerInventory)]),
             max_depth: None,
         }
     }
@@ -262,11 +262,7 @@ fn build_record(
     let source = provenance.register_source(locator.to_source_key());
     let id = source.mint(acquisition, Recovery::Allocated);
 
-    let mut data = ForensicData::new(
-        host,
-        Artifact::Common(CommonArtifact::ContainerInventory),
-        id,
-    );
+    let mut data = ForensicData::new(host, Artifact::from(CommonArtifact::ContainerInventory), id);
 
     let mut anomalies = Anomalies::empty();
     let mut errors: Vec<String> = Vec::new();

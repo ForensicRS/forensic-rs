@@ -117,7 +117,7 @@ impl Finding {
             category,
             title: title.into(),
             description: String::new(),
-            source_artifact: Artifact::Unknown,
+            source_artifact: Artifact::UNKNOWN,
             timestamp: None,
             related_data: None,
             metadata: BTreeMap::new(),
@@ -316,7 +316,7 @@ impl serde::Serialize for Finding {
         if !self.description.is_empty() {
             count += 1;
         }
-        if self.source_artifact != crate::artifact::Artifact::Unknown {
+        if self.source_artifact != crate::artifact::Artifact::UNKNOWN {
             count += 1;
         }
         if self.timestamp.is_some() {
@@ -336,7 +336,7 @@ impl serde::Serialize for Finding {
         if !self.description.is_empty() {
             map.serialize_entry("description", &self.description)?;
         }
-        if self.source_artifact != crate::artifact::Artifact::Unknown {
+        if self.source_artifact != crate::artifact::Artifact::UNKNOWN {
             map.serialize_entry("source_artifact", &self.source_artifact)?;
         }
         if let Some(ts) = &self.timestamp {

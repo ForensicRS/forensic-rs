@@ -32,7 +32,7 @@ impl AutorunParser {
                 "Reads Run/RunOnce registry keys for all users",
                 "0.1.0",
             )
-            .with_artifacts(vec![Artifact::Windows(WindowsArtifacts::Registry(
+            .with_artifacts(vec![Artifact::from(WindowsArtifacts::Registry(
                 RegistryArtifacts::AutoRuns,
             ))]),
         }
@@ -100,7 +100,7 @@ impl ArtifactParserFactory for AutorunParser {
                 let provenance = source.mint(ctx.acquisition(), Recovery::Allocated);
                 let mut data = ForensicData::new(
                     ctx.host(),
-                    Artifact::Windows(WindowsArtifacts::Registry(RegistryArtifacts::AutoRuns)),
+                    Artifact::from(WindowsArtifacts::Registry(RegistryArtifacts::AutoRuns)),
                     provenance,
                 );
                 data.insert(
@@ -207,7 +207,7 @@ impl Analyzer for SuspiciousAutorunAnalyzer {
     }
 
     fn supported_artifacts(&self) -> Vec<Artifact> {
-        vec![Artifact::Windows(WindowsArtifacts::Registry(
+        vec![Artifact::from(WindowsArtifacts::Registry(
             RegistryArtifacts::AutoRuns,
         ))]
     }
@@ -245,7 +245,7 @@ impl Analyzer for SuspiciousAutorunAnalyzer {
                     format!("Suspicious autorun: {}", name),
                 )
                 .with_description(format!("{}: {}", reason, value))
-                .with_artifact(Artifact::Windows(WindowsArtifacts::Registry(
+                .with_artifact(Artifact::from(WindowsArtifacts::Registry(
                     RegistryArtifacts::AutoRuns,
                 )))
                 .with_related_data(data.clone());

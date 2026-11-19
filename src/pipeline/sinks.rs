@@ -505,13 +505,13 @@ mod tests {
     fn timeline_sink_should_track_stats() {
         let mut sink = TimelineSink::new("@timestamp");
 
-        let mut data_late = ForensicData::new("h", Artifact::Unknown, test_provenance_id());
+        let mut data_late = ForensicData::new("h", Artifact::UNKNOWN, test_provenance_id());
         data_late.add_field(
             "@timestamp",
             Field::Date(Filetime::with_ymd_and_hms(2024, 6, 15, 14, 0, 0, 0).into()),
         );
 
-        let mut data_early = ForensicData::new("h", Artifact::Unknown, test_provenance_id());
+        let mut data_early = ForensicData::new("h", Artifact::UNKNOWN, test_provenance_id());
         data_early.add_field(
             "@timestamp",
             Field::Date(Filetime::with_ymd_and_hms(2024, 6, 15, 8, 0, 0, 0).into()),
@@ -528,7 +528,7 @@ mod tests {
     #[test]
     fn timeline_sink_should_count_missing_timestamps() {
         let mut sink = TimelineSink::new("@timestamp");
-        let data = ForensicData::new("h", Artifact::Unknown, test_provenance_id()); // no @timestamp field
+        let data = ForensicData::new("h", Artifact::UNKNOWN, test_provenance_id()); // no @timestamp field
         sink.on_data(&data).unwrap();
         assert_eq!(sink.record_count(), 0);
         assert_eq!(sink.missing_timestamp_count(), 1);
@@ -565,7 +565,7 @@ mod tests {
     #[test]
     fn jsonl_timeline_should_write_records() {
         let mut sink = JsonlTimelineSink::new(Vec::new());
-        let mut data = ForensicData::new("h", Artifact::Unknown, test_provenance_id());
+        let mut data = ForensicData::new("h", Artifact::UNKNOWN, test_provenance_id());
         data.add_field(
             "@timestamp",
             Field::Date(Filetime::with_ymd_and_hms(2024, 6, 15, 10, 0, 0, 0).into()),
@@ -627,7 +627,7 @@ mod tests {
         let source = store.register_source(SourceKey::Path("C:/db.dat".to_string()));
         let carved = source.mint(Acquisition::ImageRead, Recovery::Carved);
 
-        let mut data = ForensicData::new("h", Artifact::Unknown, carved);
+        let mut data = ForensicData::new("h", Artifact::UNKNOWN, carved);
         data.add_field("row", Field::U64(7));
 
         let mut sink = ProvenanceJsonlSink::new(Vec::new(), Vec::new(), store.clone());
@@ -665,11 +665,11 @@ mod tests {
         let source = store.register_source(SourceKey::Synthetic("t".to_string()));
         let id = source.mint(Acquisition::ImageRead, Recovery::Allocated);
 
-        let clean = ForensicData::new("h", Artifact::Unknown, id);
+        let clean = ForensicData::new("h", Artifact::UNKNOWN, id);
 
         let mut anomalies = crate::provenance::Anomalies::empty();
         anomalies.add(AnomalyFlags::CHECKSUM_MISMATCH);
-        let mut dirty = ForensicData::new("h", Artifact::Unknown, id);
+        let mut dirty = ForensicData::new("h", Artifact::UNKNOWN, id);
         dirty.set_parsed("v", Parsed::with_anomalies(Field::U64(1), anomalies, id));
 
         let mut sink = ProvenanceJsonlSink::new(Vec::new(), Vec::new(), store);
@@ -706,7 +706,7 @@ mod tests {
             let mut sink = ProvenanceJsonlSink::new(Vec::new(), Vec::new(), store.clone())
                 .with_tool_version("pinned-for-determinism");
             for (i, id) in ids.iter().enumerate() {
-                let mut d = ForensicData::new("h", Artifact::Unknown, *id);
+                let mut d = ForensicData::new("h", Artifact::UNKNOWN, *id);
                 d.add_field("i", Field::U64(i as u64));
                 sink.on_data(&d).unwrap();
             }
@@ -734,7 +734,7 @@ mod tests {
     #[cfg(feature = "serde")]
     #[test]
     fn jsonl_sinks_report_write_failures() {
-        let data = ForensicData::new("h", Artifact::Unknown, test_provenance_id());
+        let data = ForensicData::new("h", Artifact::UNKNOWN, test_provenance_id());
         let finding = Finding::new(FindingSeverity::High, FindingCategory::AntiForensics, "x");
 
         let mut timeline = JsonlTimelineSink::new(FailingWriter);

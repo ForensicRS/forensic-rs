@@ -51,7 +51,7 @@ use crate::provenance::confidence::Confidence;
 /// }
 ///
 /// let provenance = testing::test_provenance_id();
-/// let mut data = ForensicData::new("h", Artifact::Unknown, provenance);
+/// let mut data = ForensicData::new("h", Artifact::UNKNOWN, provenance);
 /// for anomaly in [PidAnomaly::Truncated { declared: 8, found: 3 }, PidAnomaly::Malformed] {
 ///     match anomaly {
 ///         PidAnomaly::Truncated { declared, found } => {

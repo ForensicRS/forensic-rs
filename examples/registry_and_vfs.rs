@@ -131,7 +131,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Create with explicit host
     let mut data = ForensicData::new(
         "WORKSTATION01",
-        Artifact::Windows(WindowsArtifacts::WinEvt(WindowsEvents::Security)),
+        Artifact::from(WindowsArtifacts::WinEvt(WindowsEvents::Security)),
         provenance,
     );
 

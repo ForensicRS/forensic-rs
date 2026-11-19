@@ -281,7 +281,7 @@ impl ArtifactParserFactory for HiveLister {
             .into_iter()
             .map(|file| {
                 let id = source.mint(ctx.acquisition(), crate::provenance::Recovery::Allocated);
-                let mut data = ForensicData::new(ctx.host(), Artifact::Unknown, id);
+                let mut data = ForensicData::new(ctx.host(), Artifact::UNKNOWN, id);
                 data.add_field("file.path", file.path.as_str().to_string().into());
                 data.add_field("user.id", file.sid.unwrap_or_default().into());
                 Ok(data)

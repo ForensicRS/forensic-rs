@@ -74,7 +74,7 @@ fn build_forensic_data(record: &RecycleBinRecord) -> ForensicData {
 
     let mut data = ForensicData::new(
         "WORKSTATION01",
-        Artifact::Windows(WindowsArtifacts::RecycleBin),
+        Artifact::from(WindowsArtifacts::RecycleBin),
         provenance,
     );
     data.set(FILE_NAME, record.original_name.clone());

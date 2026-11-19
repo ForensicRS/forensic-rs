@@ -41,10 +41,10 @@ pub fn collect_run(run: ParserRun) -> ForensicResult<Vec<ForensicResult<Forensic
 /// use forensic_rs::prelude::*;
 ///
 /// let parser = TestParserFactoryBuilder::new("mock_parser")
-///     .with_artifact(Artifact::Unknown)
-///     .with_records(3, "host1", Artifact::Unknown)
+///     .with_artifact(Artifact::UNKNOWN)
+///     .with_records(3, "host1", Artifact::UNKNOWN)
 ///     .build();
-/// assert_eq!(parser.descriptor().artifacts.as_ref(), &[Artifact::Unknown]);
+/// assert_eq!(parser.descriptor().artifacts.as_ref(), &[Artifact::UNKNOWN]);
 /// ```
 pub struct TestParserFactoryBuilder {
     id: Text,
@@ -235,10 +235,10 @@ mod tests {
     #[test]
     fn with_records_generates_indexed_records() {
         let parser = TestParserFactoryBuilder::new("mock_parser")
-            .with_artifact(Artifact::Unknown)
-            .with_records(3, "host-a", Artifact::Unknown)
+            .with_artifact(Artifact::UNKNOWN)
+            .with_records(3, "host-a", Artifact::UNKNOWN)
             .build();
-        assert_eq!(parser.descriptor().artifacts.as_ref(), &[Artifact::Unknown]);
+        assert_eq!(parser.descriptor().artifacts.as_ref(), &[Artifact::UNKNOWN]);
         let sources = test_sources();
         let (ctx_owner, cancellation) = test_ctx();
         let ctx = ParseContext::new(&sources, &ctx_owner, &cancellation);
@@ -254,7 +254,7 @@ mod tests {
         let parser = TestParserFactoryBuilder::new("mock_parser")
             .with_record(ForensicData::new(
                 "h",
-                Artifact::Unknown,
+                Artifact::UNKNOWN,
                 test_provenance_id(),
             ))
             .with_result(Err(crate::err::ForensicError::missing_data(
@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn push_mode_delivers_the_same_records() {
         let parser = TestParserFactoryBuilder::new("mock_parser")
-            .with_records(3, "host-a", Artifact::Unknown)
+            .with_records(3, "host-a", Artifact::UNKNOWN)
             .push_mode(true)
             .build();
         let sources = test_sources();
@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn open_is_replayable() {
         let parser = TestParserFactoryBuilder::new("mock_parser")
-            .with_records(2, "host-a", Artifact::Unknown)
+            .with_records(2, "host-a", Artifact::UNKNOWN)
             .build();
         let sources = test_sources();
         let (ctx_owner, cancellation) = test_ctx();

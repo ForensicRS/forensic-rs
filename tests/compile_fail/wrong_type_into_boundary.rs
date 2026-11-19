@@ -6,7 +6,7 @@
 fn main() {
     let _data = forensic_rs::data::ForensicData::new(
         "host",
-        forensic_rs::artifact::Artifact::Unknown,
+        forensic_rs::artifact::Artifact::UNKNOWN,
         42u32,
     );
 }

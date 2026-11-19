@@ -135,7 +135,7 @@ impl TriageContext {
             forensic: ForensicContext {
                 host: host.into(),
                 tenant: tenant.into(),
-                artifact: Artifact::Unknown,
+                artifact: Artifact::UNKNOWN,
                 metadata: BTreeMap::new(),
             },
             shared: BTreeMap::new(),

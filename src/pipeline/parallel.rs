@@ -1162,7 +1162,7 @@ mod tests {
             TestParserFactoryBuilder::new("mock_parser")
                 .description("mock")
                 .version("0.1")
-                .with_records(n, host, Artifact::Unknown)
+                .with_records(n, host, Artifact::UNKNOWN)
                 .build(),
         )
     }
@@ -1581,10 +1581,10 @@ mod tests {
 
     #[test]
     fn analysis_module_auto_matches_parser_by_artifact() {
-        // Analyzer declares Artifact::Unknown; the pool parser also declares
-        // Artifact::Unknown → should be auto-matched.
+        // Analyzer declares Artifact::UNKNOWN; the pool parser also declares
+        // Artifact::UNKNOWN → should be auto-matched.
         let module = AnalysisModuleBuilder::new("mod")
-            .analyzer(Box::new(CountingAnalyzer::with_artifact(Artifact::Unknown)))
+            .analyzer(Box::new(CountingAnalyzer::with_artifact(Artifact::UNKNOWN)))
             .sources(empty_sources)
             .build()
             .unwrap();
@@ -1592,7 +1592,7 @@ mod tests {
         let mut pipeline = ParallelPipeline::builder()
             .workers(1)
             .module(module)
-            .parser(typed_mock_parser(5, "h", Artifact::Unknown))
+            .parser(typed_mock_parser(5, "h", Artifact::UNKNOWN))
             .sink(Box::new(CountingSink::new()))
             .build()
             .unwrap();
@@ -1606,7 +1606,7 @@ mod tests {
         use crate::artifact::{RegistryArtifacts, WindowsArtifacts};
 
         // Analyzer only cares about Registry artifacts.
-        let registry_artifact = crate::artifact::Artifact::Windows(WindowsArtifacts::Registry(
+        let registry_artifact = crate::artifact::Artifact::from(WindowsArtifacts::Registry(
             RegistryArtifacts::AutoRuns,
         ));
         let module = AnalysisModuleBuilder::new("mod")
@@ -1623,7 +1623,7 @@ mod tests {
             .workers(1)
             .module(module)
             .parser(typed_mock_parser(3, "h", registry_artifact))
-            .parser(typed_mock_parser(99, "h", Artifact::Unknown))
+            .parser(typed_mock_parser(99, "h", Artifact::UNKNOWN))
             .sink(Box::new(CountingSink::new()))
             .build()
             .unwrap();
@@ -1640,26 +1640,26 @@ mod tests {
         use crate::traits::forensic::ArtifactParserFactory;
 
         let inventory = ContainerInventoryParser::new();
-        let registry = Artifact::Windows(WindowsArtifacts::Registry(RegistryArtifacts::AutoRuns));
+        let registry = Artifact::from(WindowsArtifacts::Registry(RegistryArtifacts::AutoRuns));
         assert!(!inventory.descriptor().handles(&registry));
         assert!(
             inventory
                 .descriptor()
-                .handles(&Artifact::Common(CommonArtifact::ContainerInventory))
+                .handles(&Artifact::from(CommonArtifact::ContainerInventory))
         );
     }
 
     #[test]
     fn parsers_registers_a_whole_batch_for_auto_matching_in_one_call() {
         let module = AnalysisModuleBuilder::new("mod")
-            .analyzer(Box::new(CountingAnalyzer::with_artifact(Artifact::Unknown)))
+            .analyzer(Box::new(CountingAnalyzer::with_artifact(Artifact::UNKNOWN)))
             .sources(empty_sources)
             .build()
             .unwrap();
 
         let batch: Vec<Arc<dyn ArtifactParserFactory>> = vec![
-            typed_mock_parser(5, "a", Artifact::Unknown),
-            typed_mock_parser(3, "b", Artifact::Unknown),
+            typed_mock_parser(5, "a", Artifact::UNKNOWN),
+            typed_mock_parser(3, "b", Artifact::UNKNOWN),
         ];
         let mut pipeline = ParallelPipeline::builder()
             .workers(1)
@@ -1694,7 +1694,7 @@ mod tests {
         let opens = Arc::new(AtomicU64::new(0));
         let non_matching: Arc<dyn ArtifactParserFactory> = Arc::new(CountingOpenParser {
             descriptor: ParserDescriptor::new("non_matching", "non_matching", "d", "0.1")
-                .with_artifacts(vec![Artifact::Windows(
+                .with_artifacts(vec![Artifact::from(
                     crate::artifact::WindowsArtifacts::Registry(
                         crate::artifact::RegistryArtifacts::AutoRuns,
                     ),
@@ -1703,7 +1703,7 @@ mod tests {
         });
 
         let module = AnalysisModuleBuilder::new("mod")
-            .analyzer(Box::new(CountingAnalyzer::with_artifact(Artifact::Unknown)))
+            .analyzer(Box::new(CountingAnalyzer::with_artifact(Artifact::UNKNOWN)))
             .sources(empty_sources)
             .build()
             .unwrap();
@@ -1745,7 +1745,7 @@ mod tests {
                 Ok(ParserRun::pull((0..2).map(|_| {
                     Ok(ForensicData::new(
                         "h",
-                        Artifact::Unknown,
+                        Artifact::UNKNOWN,
                         crate::utils::testing::test_provenance_id(),
                     ))
                 })))
@@ -1755,17 +1755,17 @@ mod tests {
         let opens = Arc::new(AtomicU64::new(0));
         let shared: Arc<dyn ArtifactParserFactory> = Arc::new(CountingOpenParser {
             descriptor: ParserDescriptor::new("shared", "shared", "d", "0.1")
-                .with_artifacts(vec![Artifact::Unknown]),
+                .with_artifacts(vec![Artifact::UNKNOWN]),
             opens: Arc::clone(&opens),
         });
 
         let module_a = AnalysisModuleBuilder::new("mod_a")
-            .analyzer(Box::new(CountingAnalyzer::with_artifact(Artifact::Unknown)))
+            .analyzer(Box::new(CountingAnalyzer::with_artifact(Artifact::UNKNOWN)))
             .sources(empty_sources)
             .build()
             .unwrap();
         let module_b = AnalysisModuleBuilder::new("mod_b")
-            .analyzer(Box::new(CountingAnalyzer::with_artifact(Artifact::Unknown)))
+            .analyzer(Box::new(CountingAnalyzer::with_artifact(Artifact::UNKNOWN)))
             .sources(empty_sources)
             .build()
             .unwrap();
@@ -1816,7 +1816,7 @@ mod tests {
                     crate::provenance::Acquisition::LiveApi,
                     crate::provenance::Recovery::Allocated,
                 );
-                records.push(Ok(ForensicData::new(host, Artifact::Unknown, id)));
+                records.push(Ok(ForensicData::new(host, Artifact::UNKNOWN, id)));
             }
             Ok(ParserRun::pull(records.into_iter()))
         }

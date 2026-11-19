@@ -61,11 +61,7 @@ impl Default for RegistryCollector {
                 env!("CARGO_PKG_VERSION"),
             )
             // Never empty: an empty list means "every artifact".
-            .with_artifacts(
-                &[Artifact::Windows(
-                    crate::artifact::WindowsArtifacts::Registry(RegistryArtifacts::CatalogValues),
-                )][..],
-            ),
+            .with_artifacts(vec![Artifact::from(RegistryArtifacts::CatalogValues)]),
         }
     }
 }
@@ -141,7 +137,7 @@ impl ArtifactParserFactory for RegistryCollector {
             let record = |value: Option<(&str, &RegValue)>| {
                 let mut data = ForensicData::new(
                     &host,
-                    Artifact::Windows(crate::artifact::WindowsArtifacts::Registry(
+                    Artifact::from(crate::artifact::WindowsArtifacts::Registry(
                         RegistryArtifacts::CatalogValues,
                     )),
                     source.mint(acquisition, Recovery::Allocated),

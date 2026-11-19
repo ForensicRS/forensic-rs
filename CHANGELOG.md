@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `EventRecord::into_forensic_data(host, provenance)` takes the run's host (it wrote an empty one) and classifies the channel with the new `WindowsEvents::from_channel`, which knows the Sysmon and PowerShell channels.
+- **`Artifact` is an open name, not a closed enum.** It is a newtype over the `::`-separated string records already carried in `artifact.name` (`"Windows::Registry::ShellBags"`), compared, ordered and hashed by that string. `WindowsArtifacts`, `RegistryArtifacts`, `WindowsEvents`, `LinuxArtifacts`, `MacArtifacts`, `CommonArtifact`, `WebBrowsingArtifact` and `OtherOS` stay as the well-known names and convert with `.into()`/`Artifact::from` to exactly the strings they displayed as before, so `artifact.name` output is unchanged. A crate names an artifact of its own with `Artifact::from_static`/`Artifact::new`, with no change to forensic-rs. `Artifact::parse` checks the shape; `Artifact::UNKNOWN` replaces `Artifact::Unknown`; `platform()` and `is_under()` replace matching on the old variants. Porting: `Artifact::Windows(x)` → `Artifact::from(x)` (likewise `Linux`/`MacOs`/`Common`/`Other`); a pattern match becomes an equality or `is_under` test.
 - **`ForensicData` no longer implements `Serialize`/`Deserialize`.** The impl silently dropped provenance, anomalies and confidence. `ForensicData::fields_only()` returns a serializable `FieldsOnly` view that says so in its name; `ProvenanceJsonlSink`, `JsonlTimelineSink` and `Finding`'s `related_data` use it. The field-map JSON is unchanged.
 - **`From<bool> for Field` is `Field::Bool`**, not `U64(0|1)`: a flag is not a count. In JSON a bool field is `true`/`false`. `field_as_u64`/`TryInto<u64>` do not read a `Bool`, so code that tested `== Some(1)` must use `field_as_bool`.
 - **Logging goes through the `log` crate.** `forensic_rs::{error, warn, info, debug, trace, log}!`
@@ -69,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `artifact::artifact_from_str` (use `Artifact::parse`/`Artifact::new`).
 - `logging::{Logger, Message, initialize_logger, testing_logger_dummy, enabled_level}`, the
   `channel` module, and `context::{initialize_context, context, set_artifact, set_tenant,
   set_host}` (see Changed).

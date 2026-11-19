@@ -31,7 +31,7 @@ struct MockEvtxParser {
 impl MockEvtxParser {
     fn descriptor_for(channel: &'static str) -> ParserDescriptor {
         ParserDescriptor::new(channel, channel, "Mock Windows Event Log parser", "0.1.0")
-            .with_artifacts(vec![Artifact::Windows(WindowsArtifacts::WinEvt(
+            .with_artifacts(vec![Artifact::from(WindowsArtifacts::WinEvt(
                 WindowsEvents::Unknown,
             ))])
     }
@@ -89,7 +89,7 @@ impl ArtifactParserFactory for MockEvtxParser {
                 let provenance = source.mint(Acquisition::ImageRead, Recovery::Allocated);
                 let mut data = ForensicData::new(
                     "WORKSTATION01",
-                    Artifact::Windows(WindowsArtifacts::WinEvt(WindowsEvents::Unknown)),
+                    Artifact::from(WindowsArtifacts::WinEvt(WindowsEvents::Unknown)),
                     provenance,
                 );
 
@@ -137,7 +137,7 @@ impl Analyzer for EventGapDetector {
     }
 
     fn supported_artifacts(&self) -> Vec<Artifact> {
-        vec![Artifact::Windows(WindowsArtifacts::WinEvt(
+        vec![Artifact::from(WindowsArtifacts::WinEvt(
             WindowsEvents::Unknown,
         ))]
     }
@@ -186,7 +186,7 @@ impl Analyzer for EventGapDetector {
                 channel, record_id
             ))
             .with_timestamp(ts)
-            .with_artifact(Artifact::Windows(WindowsArtifacts::WinEvt(WindowsEvents::Unknown)))
+            .with_artifact(Artifact::from(WindowsArtifacts::WinEvt(WindowsEvents::Unknown)))
             .with_related_data(data.clone());
 
             out.push(finding);
@@ -226,7 +226,7 @@ impl Analyzer for EventGapDetector {
                         missing_count, channel, prev_id, next_id
                     ))
                     .with_timestamp(prev_ts)
-                    .with_artifact(Artifact::Windows(WindowsArtifacts::WinEvt(
+                    .with_artifact(Artifact::from(WindowsArtifacts::WinEvt(
                         WindowsEvents::Unknown,
                     )))
                     .with_metadata(
@@ -274,7 +274,7 @@ fn run_parallel() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut pipeline = ParallelPipeline::builder()
         .workers(2)
-        // Both parsers declare Artifact::Windows(WinEvt(Unknown)), which
+        // Both parsers declare Artifact::from(WinEvt(Unknown)), which
         // matches EventGapDetector::supported_artifacts() — auto-injected.
         .parser(std::sync::Arc::new(MockEvtxParser::security_log()))
         .parser(std::sync::Arc::new(MockEvtxParser::system_log()))

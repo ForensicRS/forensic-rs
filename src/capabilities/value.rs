@@ -314,7 +314,7 @@ mod tests {
     fn forensic_data_conversion_keeps_artifact_and_fields() {
         let mut data = ForensicData::new(
             "host",
-            Artifact::Unknown,
+            Artifact::UNKNOWN,
             crate::utils::testing::test_provenance_id(),
         );
         data.insert(Text::Borrowed("event.code"), Field::U64(4624));
@@ -399,7 +399,7 @@ mod tests {
     fn finding_conversion_preserves_all_fields() {
         let mut data = ForensicData::new(
             "host",
-            Artifact::Unknown,
+            Artifact::UNKNOWN,
             crate::utils::testing::test_provenance_id(),
         );
         data.insert(Text::Borrowed("event.code"), Field::U64(4624));
