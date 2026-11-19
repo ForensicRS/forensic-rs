@@ -78,7 +78,8 @@ pub mod prelude {
     };
     pub use crate::traits::digest::{ContentAddress, Digest, DigestAlgorithm};
     pub use crate::traits::forensic::{
-        ArtifactParserFactory, ArtifactRef, ArtifactStream, ChannelSpec, IntoActivity,
+        ArtifactParserFactory, ArtifactRef, ArtifactStream, ChannelSpec, FieldSpec, FieldType,
+        FieldViolation, IntoActivity, Presence,
         IntoTimeline, KeySpec, OutputFlow, ParserDescriptor, ParserOutput, ParserRun, PushDriver,
         Requirement, Resolution, SchemaFingerprint, TargetSpec, TimeContext, TimelineData,
         UnavailableReason,

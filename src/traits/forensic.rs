@@ -99,6 +99,13 @@ pub struct ParserDescriptor {
     /// parser did not run instead of staying silent about it. See
     /// [`Requirement`].
     pub requirements: Cow<'static, [Requirement]>,
+    /// The fields this parser's records carry, beyond the ones
+    /// [`ForensicData::new`] always sets (`artifact.host`, `artifact.name`).
+    /// Every parser declares them: it is how a consumer knows what to expect
+    /// without reading the code, and what
+    /// [`field_violations`](Self::field_violations) checks records against.
+    /// Empty means "not declared".
+    pub fields: Cow<'static, [FieldSpec]>,
 }
 
 impl ParserDescriptor {
@@ -115,7 +122,48 @@ impl ParserDescriptor {
             version: version.into(),
             artifacts: Cow::Borrowed(&[]),
             requirements: Cow::Borrowed(&[]),
+            fields: Cow::Borrowed(&[]),
         }
+    }
+
+    pub fn with_fields(mut self, fields: impl Into<Cow<'static, [FieldSpec]>>) -> Self {
+        self.fields = fields.into();
+        self
+    }
+
+    /// Where `record` departs from [`Self::fields`]: a field nobody declared,
+    /// a declared field of another type, or a required field that is absent.
+    /// Empty when it conforms, or when no fields are declared at all.
+    pub fn field_violations(&self, record: &ForensicData) -> Vec<FieldViolation> {
+        let mut out = Vec::new();
+        if self.fields.is_empty() {
+            return out;
+        }
+        for (name, value) in record.iter() {
+            if name == crate::dictionary::ARTIFACT_HOST || name == crate::dictionary::ARTIFACT_NAME {
+                continue;
+            }
+            match self.fields.iter().find(|spec| spec.covers(name)) {
+                None => out.push(FieldViolation::Undeclared {
+                    name: name.to_string(),
+                }),
+                Some(spec) if !spec.ty.matches(value) => out.push(FieldViolation::WrongType {
+                    name: name.to_string(),
+                    expected: spec.ty,
+                    found: FieldType::of(value),
+                }),
+                Some(_) => {}
+            }
+        }
+        for spec in self.fields.iter() {
+            if spec.presence == Presence::Required && !spec.prefix && !record.contains_key(spec.name)
+            {
+                out.push(FieldViolation::MissingRequired {
+                    name: spec.name.to_string(),
+                });
+            }
+        }
+        out
     }
 
     pub fn with_artifacts(mut self, artifacts: impl Into<Cow<'static, [Artifact]>>) -> Self {
@@ -136,6 +184,160 @@ impl ParserDescriptor {
     /// be open-coded at every auto-match call site.
     pub fn handles(&self, artifact: &Artifact) -> bool {
         self.artifacts.is_empty() || self.artifacts.contains(artifact)
+    }
+}
+
+/// The type of a declared output field. See [`FieldSpec`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FieldType {
+    Text,
+    Ip,
+    U64,
+    I64,
+    F64,
+    Date,
+    /// `Field::Array` (of text).
+    Array,
+    Bool,
+    Bytes,
+    /// `U64` or `I64`: a count or offset whose signedness follows the source.
+    Integer,
+    /// Any type. For a value whose type is the evidence's own (a database
+    /// column, an event-data item), not for avoiding a decision.
+    Any,
+}
+
+impl FieldType {
+    /// Whether `value` is of this type. A `Field::Null` matches every type:
+    /// an explicitly empty value is not a type error.
+    pub fn matches(self, value: &crate::field::Field) -> bool {
+        use crate::field::Field as F;
+        match (self, value) {
+            (_, F::Null) | (FieldType::Any, _) => true,
+            (FieldType::Integer, F::U64(_) | F::I64(_)) => true,
+            (ty, value) => FieldType::of(value) == ty,
+        }
+    }
+
+    /// The type `value` has (`Any` for `Null`).
+    pub fn of(value: &crate::field::Field) -> FieldType {
+        use crate::field::Field as F;
+        match value {
+            F::Text(_) => FieldType::Text,
+            F::Ip(_) => FieldType::Ip,
+            F::U64(_) => FieldType::U64,
+            F::I64(_) => FieldType::I64,
+            F::F64(_) => FieldType::F64,
+            F::Date(_) => FieldType::Date,
+            F::Array(_) => FieldType::Array,
+            F::Bool(_) => FieldType::Bool,
+            F::Bytes(_) => FieldType::Bytes,
+            _ => FieldType::Any,
+        }
+    }
+}
+
+/// Whether every record carries a declared field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Presence {
+    /// Every record the parser emits has it.
+    Required,
+    /// Some records have it (a field of one record type, or one read only
+    /// when the evidence has it). Most fields are optional.
+    Optional,
+}
+
+/// One field a parser's records may carry: its name (or, for a family of
+/// dynamic names, a prefix), its type and whether it is always there.
+///
+/// ```
+/// use forensic_rs::traits::forensic::{FieldSpec, FieldType};
+/// const FIELDS: &[FieldSpec] = &[
+///     FieldSpec::required("event.code", FieldType::U64),
+///     FieldSpec::optional("user.name", FieldType::Text),
+///     FieldSpec::family("winlog.event_data.", FieldType::Text),
+/// ];
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FieldSpec {
+    pub name: &'static str,
+    pub ty: FieldType,
+    pub presence: Presence,
+    /// `name` is a prefix: the spec covers every field whose name starts
+    /// with it. Always optional.
+    pub prefix: bool,
+}
+
+impl FieldSpec {
+    pub const fn required(name: &'static str, ty: FieldType) -> Self {
+        Self {
+            name,
+            ty,
+            presence: Presence::Required,
+            prefix: false,
+        }
+    }
+
+    pub const fn optional(name: &'static str, ty: FieldType) -> Self {
+        Self {
+            name,
+            ty,
+            presence: Presence::Optional,
+            prefix: false,
+        }
+    }
+
+    /// Every field whose name starts with `prefix` (`"winlog.event_data."`).
+    pub const fn family(prefix: &'static str, ty: FieldType) -> Self {
+        Self {
+            name: prefix,
+            ty,
+            presence: Presence::Optional,
+            prefix: true,
+        }
+    }
+
+    /// Whether this spec describes the field called `name`.
+    pub fn covers(&self, name: &str) -> bool {
+        if self.prefix {
+            name.starts_with(self.name)
+        } else {
+            name == self.name
+        }
+    }
+}
+
+/// How a record departs from its parser's declared fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FieldViolation {
+    Undeclared {
+        name: String,
+    },
+    WrongType {
+        name: String,
+        expected: FieldType,
+        found: FieldType,
+    },
+    MissingRequired {
+        name: String,
+    },
+}
+
+impl std::fmt::Display for FieldViolation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FieldViolation::Undeclared { name } => write!(f, "undeclared field `{name}`"),
+            FieldViolation::WrongType {
+                name,
+                expected,
+                found,
+            } => write!(f, "field `{name}` is {found:?}, declared {expected:?}"),
+            FieldViolation::MissingRequired { name } => {
+                write!(f, "required field `{name}` is missing")
+            }
+        }
     }
 }
 

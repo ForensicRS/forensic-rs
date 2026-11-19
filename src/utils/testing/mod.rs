@@ -14,6 +14,7 @@ mod hooks;
 pub mod logging;
 mod parser;
 mod registry;
+pub mod schema;
 mod vfs;
 
 pub use db::{InMemoryForensicDb, InMemoryTable};
@@ -23,6 +24,7 @@ pub use hooks::TestingProviderHook;
 pub use logging::{CapturedLog, LogCapture, capture_logs, init_testing_logger};
 pub use parser::{CollectingOutput, TestParserFactory, TestParserFactoryBuilder, collect_run};
 pub use registry::{MountedCell, TestingRegistry};
+pub use schema::{assert_records_conform, draft_field_specs};
 pub use vfs::{InMemoryVirtualFile, InMemoryVirtualFileSystem};
 
 use crate::provenance::{Acquisition, ProvenanceId, Recovery, SourceKey};

@@ -22,7 +22,7 @@ use crate::{
     provenance::{
         Acquisition, Anomalies, AnomalyDetail, AnomalyFlags, Parsed, ProvenanceStore, Recovery,
     },
-    traits::forensic::{ArtifactParserFactory, ParserDescriptor, ParserRun},
+    traits::forensic::{ArtifactParserFactory, FieldSpec, FieldType, ParserDescriptor, ParserRun},
     traits::vfs::{DirEntry, FileAttributes, FileSystem, FileSystemExt, VFileType},
 };
 
@@ -49,6 +49,27 @@ const CORE_KEYS: &[&str] = &[
     "container.parent",
     "container.timestamp",
     "container.error",
+];
+
+/// The fields of a `core.container_inventory` record. After the core fields, every fact a
+/// container format reports through [`FileSystem::as_attributes`] passes through verbatim under
+/// that format's own namespace (`raw.*`, `ewf.*`, `vsys.*`, ...), with the format's types: the
+/// last, catch-all entry says so rather than pretending this parser knows every format.
+pub const FIELDS: &[FieldSpec] = &[
+    FieldSpec::required(dictionary::FILE_PATH, FieldType::Text),
+    FieldSpec::required("container.record_type", FieldType::Text),
+    FieldSpec::optional(dictionary::FILE_NAME, FieldType::Text),
+    FieldSpec::optional(dictionary::FILE_SIZE, FieldType::U64),
+    FieldSpec::optional(dictionary::FILE_TYPE, FieldType::Text),
+    FieldSpec::optional(dictionary::FILE_INODE, FieldType::Text),
+    FieldSpec::optional(dictionary::FILE_CREATED, FieldType::Date),
+    FieldSpec::optional(dictionary::FILE_ACCESSED, FieldType::Date),
+    FieldSpec::optional(dictionary::FILE_MODIFIED, FieldType::Date),
+    FieldSpec::optional(dictionary::FILE_CHANGED, FieldType::Date),
+    FieldSpec::optional("container.timestamp", FieldType::Date),
+    FieldSpec::optional("container.parent", FieldType::Text),
+    FieldSpec::optional("container.error", FieldType::Text),
+    FieldSpec::family("", FieldType::Any),
 ];
 
 /// Walks a run's configured VFS and emits one record per [`FileAttributes::CONTAINER`]-flagged
@@ -83,7 +104,8 @@ impl Default for ContainerInventoryParser {
             )
             // Never leave this empty: an empty list means "every artifact", which would inject
             // this parser into every auto-matched `AnalysisModule`.
-            .with_artifacts(vec![Artifact::from(CommonArtifact::ContainerInventory)]),
+            .with_artifacts(vec![Artifact::from(CommonArtifact::ContainerInventory)])
+            .with_fields(FIELDS),
             max_depth: None,
         }
     }
@@ -501,6 +523,14 @@ mod tests {
             .build();
         let result = pipeline.run(&sources).unwrap();
         let records = collector.0.lock().unwrap().clone();
+        if !records.is_empty() {
+            crate::utils::testing::assert_records_conform(
+                crate::traits::forensic::ArtifactParserFactory::descriptor(
+                    &ContainerInventoryParser::new(),
+                ),
+                &records,
+            );
+        }
         (records, result, store)
     }
 

@@ -24,7 +24,9 @@ use crate::field::{Field, Text};
 use crate::host_profile::HostProfile;
 use crate::pipeline::context::ParseContext;
 use crate::provenance::{Acquisition, Recovery, SourceHandle, SourceKey};
-use crate::traits::forensic::{ArtifactParserFactory, ParserDescriptor, ParserRun};
+use crate::traits::forensic::{
+    ArtifactParserFactory, FieldSpec, FieldType, ParserDescriptor, ParserRun,
+};
 use crate::traits::registry::{RegValue, Registry, RegistryExt};
 
 /// Registration id of [`RegistryCollector`].
@@ -34,6 +36,21 @@ pub const PARSER_ID: &str = "core.registry_collector";
 /// would otherwise copy whole hives; past the cap the definition is truncated, with an `Err`
 /// item that says so.
 pub const MAX_KEYS_PER_DEFINITION: usize = 10_000;
+
+/// The fields of a `core.registry_collector` record: one per key (no value fields) or per value.
+pub const FIELDS: &[FieldSpec] = &[
+    FieldSpec::required(ARTIFACT_DEFINITION, FieldType::Text),
+    FieldSpec::required(REGISTRY_HIVE, FieldType::Text),
+    FieldSpec::required(REGISTRY_KEY, FieldType::Text),
+    FieldSpec::required(REGISTRY_PATH, FieldType::Text),
+    FieldSpec::optional(USER_ID, FieldType::Text),
+    FieldSpec::optional(REGISTRY_VALUE, FieldType::Text),
+    FieldSpec::optional(REGISTRY_DATA_TYPE, FieldType::Text),
+    FieldSpec::optional(REGISTRY_DATA_STRINGS, FieldType::Array),
+    // Base64 text, as ECS defines `registry.data.bytes`.
+    FieldSpec::optional(REGISTRY_DATA_BYTES, FieldType::Text),
+    FieldSpec::optional(REGISTRY_KEY_LAST_WRITE, FieldType::Date),
+];
 
 /// Emits one [`ForensicData`] per registry value the run's catalog names, and one per named key
 /// that has no values (so its existence and last-write time still show). Each record carries
@@ -61,7 +78,8 @@ impl Default for RegistryCollector {
                 env!("CARGO_PKG_VERSION"),
             )
             // Never empty: an empty list means "every artifact".
-            .with_artifacts(vec![Artifact::from(RegistryArtifacts::CatalogValues)]),
+            .with_artifacts(vec![Artifact::from(RegistryArtifacts::CatalogValues)])
+            .with_fields(FIELDS),
         }
     }
 }
@@ -470,11 +488,15 @@ mod tests {
         let ctx = ParseContext::new(sources, &triage, &cancellation);
         let parser = RegistryCollector::new();
         assert!(parser.can_parse(&ctx));
-        collect_run(parser.open(&ctx).unwrap())
+        let records: Vec<ForensicData> = collect_run(parser.open(&ctx).unwrap())
             .unwrap()
             .into_iter()
             .map(|item| item.unwrap())
-            .collect()
+            .collect();
+        if !records.is_empty() {
+            crate::utils::testing::assert_records_conform(parser.descriptor(), &records);
+        }
+        records
     }
 
     fn sources() -> TriageSources {

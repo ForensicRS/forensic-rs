@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Declared output fields: `ParserDescriptor::fields`/`with_fields` with `FieldSpec` (`required`, `optional`, `family` for dynamic names), `FieldType`, `Presence`, and `ParserDescriptor::field_violations`. `utils::testing::assert_records_conform` fails a test on an undeclared field, a wrong type or a missing required field; `draft_field_specs` prints a starting declaration from observed records. `core.registry_collector` and `core.container_inventory` declare theirs.
 - `Field::Bool` and `Field::Bytes`, `From<Vec<u8>>`/`From<&[u8]>`, `TryInto<bool>`/`TryInto<&[u8]>`, `ForensicData::{field_as_bool, field_as_bytes}` and `field::to_hex`. `Bytes` serializes as a lowercase hex string; `ForensicValue::{Bool, Binary}` now convert to and from them (`Binary` became `Null` before).
 - `err::ErrorKind` and `ForensicError::kind()`: what a caller should do about an error
   (`NotFound`, `Unsupported`, `Corrupt`, `Io`, `LimitExceeded`, `Cancelled`, `Denied`, `Other`),
