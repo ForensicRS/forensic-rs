@@ -176,8 +176,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let f1: Field = "hello".into();
     let f2: Field = 42u64.into();
     let f3: Field = std::f64::consts::PI.into();
-    let f4: Field = true.into(); // -> Field::U64(1)
-    let f5: Field = false.into(); // -> Field::U64(0)
+    let f4: Field = true.into(); // -> Field::Bool(true)
+    let f5: Field = false.into(); // -> Field::Bool(false)
 
     println!("String: {:?}", f1);
     println!("u64:    {:?}", f2);

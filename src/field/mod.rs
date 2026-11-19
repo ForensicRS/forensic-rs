@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 #[cfg(feature = "serde")]
-use serde::{de::Visitor, Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Visitor};
 
 pub mod ip;
 pub mod utils;
@@ -14,7 +14,11 @@ use crate::err::ForensicError;
 use crate::utils::time::{Filetime, ForensicTimestamp};
 
 fn field_cast_err(from: &'static str, to: &'static str) -> ForensicError {
-    ForensicError::cast_error(from, to, CompactString::const_new("incompatible field variant"))
+    ForensicError::cast_error(
+        from,
+        to,
+        CompactString::const_new("incompatible field variant"),
+    )
 }
 
 fn field_range_err(from: &'static str, to: &'static str) -> ForensicError {
@@ -73,6 +77,23 @@ pub enum Field {
     /// A canonical nanosecond-precision forensic timestamp.
     Date(ForensicTimestamp),
     Array(Vec<Text>),
+    /// A true/false flag. Distinct from `U64(1)`: a flag is not a count.
+    Bool(bool),
+    /// Raw bytes exactly as read (a binary registry value, an undecodable
+    /// name, a record's resident data). Serialized as a lowercase hex string.
+    Bytes(Vec<u8>),
+}
+
+/// Lowercase hex, two digits per byte: the one encoding `Field::Bytes` uses
+/// for display and serialization.
+pub fn to_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(DIGITS[(b >> 4) as usize] as char);
+        out.push(DIGITS[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 impl PartialEq for Field {
@@ -86,6 +107,8 @@ impl PartialEq for Field {
             (Field::F64(a), Field::F64(b)) => a.to_bits() == b.to_bits(),
             (Field::Date(a), Field::Date(b)) => a == b,
             (Field::Array(a), Field::Array(b)) => a == b,
+            (Field::Bool(a), Field::Bool(b)) => a == b,
+            (Field::Bytes(a), Field::Bytes(b)) => a == b,
             _ => false,
         }
     }
@@ -101,6 +124,8 @@ impl std::fmt::Display for Field {
             Field::I64(v) => write!(f, "{}", v),
             Field::F64(v) => write!(f, "{}", v),
             Field::Date(v) => write!(f, "{}", v),
+            Field::Bool(v) => write!(f, "{}", v),
+            Field::Bytes(v) => f.write_str(&to_hex(v)),
             Field::Array(v) => {
                 for (i, item) in v.iter().enumerate() {
                     if i > 0 {
@@ -125,6 +150,8 @@ impl std::fmt::Debug for Field {
             Self::F64(arg0) => f.write_fmt(format_args!("{}", arg0)),
             Self::Date(arg0) => f.write_fmt(format_args!("{:?}", arg0)),
             Self::Array(arg0) => f.debug_list().entries(arg0.iter()).finish(),
+            Self::Bool(arg0) => f.write_fmt(format_args!("{}", arg0)),
+            Self::Bytes(arg0) => f.write_fmt(format_args!("Bytes({})", to_hex(arg0))),
         }
     }
 }
@@ -184,6 +211,8 @@ impl TryInto<Vec<Text>> for &Field {
             Field::U64(v) => Text::Owned(v.to_string()),
             Field::Date(v) => Text::Owned(v.to_string()),
             Field::Ip(v) => Text::Owned(v.to_string()),
+            Field::Bool(v) => Text::Borrowed(if *v { "true" } else { "false" }),
+            Field::Bytes(v) => Text::Owned(to_hex(v)),
             Field::Null => Text::Borrowed(""),
         };
         Ok(vec![value])
@@ -238,6 +267,27 @@ impl TryInto<f64> for &Field {
                 .map_err(|_| field_cast_err("Field::Text", "f64"))?,
             _ => return Err(field_cast_err("Field", "f64")),
         })
+    }
+}
+
+/// Only a `Field::Bool` converts: a number is not silently read as a flag.
+impl TryInto<bool> for &Field {
+    type Error = ForensicError;
+    fn try_into(self) -> Result<bool, Self::Error> {
+        match self {
+            Field::Bool(v) => Ok(*v),
+            _ => Err(field_cast_err("Field", "bool")),
+        }
+    }
+}
+
+impl<'a> TryInto<&'a [u8]> for &'a Field {
+    type Error = ForensicError;
+    fn try_into(self) -> Result<&'a [u8], Self::Error> {
+        match self {
+            Field::Bytes(v) => Ok(v),
+            _ => Err(field_cast_err("Field", "&[u8]")),
+        }
     }
 }
 
@@ -407,7 +457,17 @@ impl From<&Vec<Text>> for Field {
 }
 impl From<bool> for Field {
     fn from(v: bool) -> Field {
-        Field::U64(v as u64)
+        Field::Bool(v)
+    }
+}
+impl From<Vec<u8>> for Field {
+    fn from(v: Vec<u8>) -> Field {
+        Field::Bytes(v)
+    }
+}
+impl From<&[u8]> for Field {
+    fn from(v: &[u8]) -> Field {
+        Field::Bytes(v.to_vec())
     }
 }
 impl From<Filetime> for Field {
@@ -436,6 +496,8 @@ impl Serialize for Field {
             Field::F64(v) => serializer.serialize_f64(*v),
             Field::Date(v) => v.serialize(serializer),
             Field::Array(v) => v.serialize(serializer),
+            Field::Bool(v) => serializer.serialize_bool(*v),
+            Field::Bytes(v) => serializer.serialize_str(&to_hex(v)),
         }
     }
 }
@@ -474,7 +536,7 @@ impl<'de> Visitor<'de> for FieldVisitor {
     where
         E: serde::de::Error,
     {
-        Ok(Field::U64(if v { 1 } else { 0 }))
+        Ok(Field::Bool(v))
     }
 
     fn visit_i8<E>(self, v: i8) -> Result<Self::Value, E>
@@ -570,14 +632,14 @@ impl<'de> Visitor<'de> for FieldVisitor {
 // ============================================================================
 //
 // Lossy conversion rules:
-//   Bool     -> U64 (0 or 1)
+//   Bool     -> Bool
 //   I64      -> I64
 //   U64      -> U64
 //   F64      -> F64
 //   DateTime -> Date
 //   Guid     -> Text (formatted)
 //   Text     -> Text
-//   Binary   -> Null (no Field equivalent)
+//   Binary   -> Bytes
 //   Null     -> Null
 
 use crate::traits::db::ForensicValue;
@@ -586,7 +648,7 @@ impl From<ForensicValue> for Field {
     fn from(value: ForensicValue) -> Self {
         match value {
             ForensicValue::Null => Field::Null,
-            ForensicValue::Bool(v) => Field::U64(if v { 1 } else { 0 }),
+            ForensicValue::Bool(v) => Field::Bool(v),
             ForensicValue::I64(v) => Field::I64(v),
             ForensicValue::U64(v) => Field::U64(v),
             ForensicValue::F64(v) => Field::F64(v),
@@ -606,7 +668,7 @@ impl From<ForensicValue> for Field {
                 v[15]
             ))),
             ForensicValue::Text(v) => Field::Text(Cow::Owned(v)),
-            ForensicValue::Binary(_) => Field::Null,
+            ForensicValue::Binary(v) => Field::Bytes(v),
         }
     }
 }
@@ -621,6 +683,8 @@ impl From<Field> for ForensicValue {
             Field::I64(v) => ForensicValue::I64(v),
             Field::F64(v) => ForensicValue::F64(v),
             Field::Date(v) => ForensicValue::DateTime(v),
+            Field::Bool(v) => ForensicValue::Bool(v),
+            Field::Bytes(v) => ForensicValue::Binary(v),
             Field::Array(v) => {
                 if let Some(first) = v.into_iter().next() {
                     ForensicValue::Text(first.into_owned())
@@ -647,6 +711,42 @@ mod tests {
         assert!(TryInto::<i64>::try_into(&oversized).is_err());
         assert!(TryInto::<u64>::try_into(&fractional).is_err());
         assert!(TryInto::<i64>::try_into(&non_finite).is_err());
+    }
+
+    #[test]
+    fn bool_and_bytes_are_their_own_types() {
+        let flag: Field = true.into();
+        assert_eq!(flag, Field::Bool(true));
+        assert_ne!(flag, Field::U64(1));
+        assert!(
+            TryInto::<u64>::try_into(&flag).is_err(),
+            "a flag is not a count"
+        );
+        assert!(TryInto::<bool>::try_into(&Field::U64(1)).is_err());
+        assert!(TryInto::<bool>::try_into(&flag).unwrap());
+
+        let bytes: Field = vec![0x00, 0xab, 0xff].into();
+        assert_eq!(bytes.to_string(), "00abff");
+        let raw: &[u8] = TryInto::<&[u8]>::try_into(&bytes).unwrap();
+        assert_eq!(raw, &[0x00, 0xab, 0xff]);
+        assert_eq!(
+            Field::from(ForensicValue::from(bytes.clone())),
+            bytes,
+            "Binary round-trips through ForensicValue"
+        );
+        assert_eq!(Field::from(ForensicValue::from(flag.clone())), flag);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn bool_and_bytes_serialize_as_json_bool_and_hex() {
+        assert_eq!(serde_json::to_string(&Field::Bool(true)).unwrap(), "true");
+        assert_eq!(
+            serde_json::to_string(&Field::Bytes(vec![0xde, 0xad])).unwrap(),
+            "\"dead\""
+        );
+        let back: Field = serde_json::from_str("false").unwrap();
+        assert_eq!(back, Field::Bool(false));
     }
 
     #[test]

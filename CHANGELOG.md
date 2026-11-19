@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Field::Bool` and `Field::Bytes`, `From<Vec<u8>>`/`From<&[u8]>`, `TryInto<bool>`/`TryInto<&[u8]>`, `ForensicData::{field_as_bool, field_as_bytes}` and `field::to_hex`. `Bytes` serializes as a lowercase hex string; `ForensicValue::{Bool, Binary}` now convert to and from them (`Binary` became `Null` before).
 - `err::ErrorKind` and `ForensicError::kind()`: what a caller should do about an error
   (`NotFound`, `Unsupported`, `Corrupt`, `Io`, `LimitExceeded`, `Cancelled`, `Denied`, `Other`),
   independent of the subsystem, looking through `with_path`/`with_offset` context.
@@ -44,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`ForensicData` no longer implements `Serialize`/`Deserialize`.** The impl silently dropped provenance, anomalies and confidence. `ForensicData::fields_only()` returns a serializable `FieldsOnly` view that says so in its name; `ProvenanceJsonlSink`, `JsonlTimelineSink` and `Finding`'s `related_data` use it. The field-map JSON is unchanged.
+- **`From<bool> for Field` is `Field::Bool`**, not `U64(0|1)`: a flag is not a count. In JSON a bool field is `true`/`false`. `field_as_u64`/`TryInto<u64>` do not read a `Bool`, so code that tested `== Some(1)` must use `field_as_bool`.
 - **Logging goes through the `log` crate.** `forensic_rs::{error, warn, info, debug, trace, log}!`
   forward to `log`'s macros under the same paths, so call sites are unchanged, and
   `logging::{Level, LevelFilter, Log, set_logger, set_max_level, ...}` are `log`'s types. Logging

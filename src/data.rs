@@ -1,7 +1,7 @@
-use std::{borrow::Cow, collections::BTreeMap};
+use std::collections::BTreeMap;
 
 #[cfg(feature = "serde")]
-use serde::{de::Visitor, ser::SerializeMap, Deserialize, Deserializer, Serialize};
+use serde::{Serialize, ser::SerializeMap};
 
 use crate::{
     field::{Field, FieldAccess, Ip, Text},
@@ -356,6 +356,29 @@ impl ForensicData {
         }
     }
 
+    /// Read-only accessor: the field as `bool`, only if it is a `Field::Bool`
+    /// (a `U64(1)` is not read as `true`).
+    pub fn field_as_bool(&self, field_name: &str) -> Option<bool> {
+        match self.fields.get(field_name)? {
+            Field::Bool(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Read-only accessor: the field's raw bytes, if it is a `Field::Bytes`.
+    pub fn field_as_bytes(&self, field_name: &str) -> Option<&[u8]> {
+        match self.fields.get(field_name)? {
+            Field::Bytes(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The serializable field map of this record, **without** its provenance
+    /// and anomalies. See [`FieldsOnly`] for when that is acceptable.
+    pub fn fields_only(&self) -> FieldsOnly<'_> {
+        FieldsOnly(self)
+    }
+
     /// Merge all fields from another `ForensicData` into this one.
     /// Existing keys are overwritten.
     pub fn extend_from(&mut self, other: ForensicData) {
@@ -418,104 +441,53 @@ impl<'a> Iterator for EventFieldIter<'a> {
         Some((field, value))
     }
 }
-#[cfg(feature = "serde")]
-impl<'de> Deserialize<'de> for ForensicData {
-    fn deserialize<D>(deserializer: D) -> Result<ForensicData, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_any(DataVisitor)
-    }
-}
-/// # Warning: lossy — provenance and anomalies are dropped
+/// The field map of a [`ForensicData`], serializable. Get it with
+/// [`ForensicData::fields_only`].
 ///
-/// This emits only the field map. [`ForensicData::provenance`] and
-/// [`ForensicData::anomalies`] are **not** encoded and cannot be recovered
-/// from the output, so neither can [`ForensicData::confidence`]; `artifact`
-/// survives only because [`ForensicData::new`] also stores it as an ordinary
-/// field. Nothing fails at compile time or run time to tell you, which makes
-/// a naive `serde_json::to_writer(w, &data)` export a file whose rows have no
-/// traceable origin.
+/// # Lossy by construction: provenance and anomalies are not in it
 ///
-/// The impl deliberately cannot refuse: a `Serialize` impl has no way to know
-/// whether the caller is exporting an evidentiary record or dumping fields for
-/// a debug log, and both are legitimate. Choose explicitly instead:
+/// [`ForensicData::provenance`] and [`ForensicData::anomalies`] are **not**
+/// encoded and cannot be recovered from the output, so neither can
+/// [`ForensicData::confidence`]; `artifact` survives only because
+/// [`ForensicData::new`] also stores it as an ordinary field.
 ///
-/// - keeping the output → [`ProvenanceJsonlSink`],
-///   which pairs each record with the [`ProvenanceStore`]
-///   that resolves it;
-/// - a scratch field dump → this impl, or
+/// `ForensicData` itself deliberately has no `Serialize`: a plain
+/// `serde_json::to_writer(w, &data)` used to export rows with no traceable
+/// origin and nothing at compile or run time said so. Choose explicitly:
+///
+/// - output an examiner keeps → [`ProvenanceJsonlSink`], which pairs each
+///   record with the [`ProvenanceStore`] that resolves it;
+/// - a scratch field dump, a comparison, a debug view → this type, or
 ///   [`JsonlTimelineSink`].
 ///
 /// See also [`ProvenanceStore::to_side_table`](crate::provenance::ProvenanceStore::to_side_table),
 /// the format that does encode provenance.
+#[derive(Debug, Clone, Copy)]
+pub struct FieldsOnly<'a>(&'a ForensicData);
+
+impl<'a> FieldsOnly<'a> {
+    /// The record these fields belong to.
+    pub fn data(&self) -> &'a ForensicData {
+        self.0
+    }
+}
+
 #[cfg(feature = "serde")]
-impl Serialize for ForensicData {
+impl Serialize for FieldsOnly<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        let mut map = serializer.serialize_map(Some(self.fields.len()))?;
-        for (k, v) in &self.fields {
+        let mut map = serializer.serialize_map(Some(self.0.fields.len()))?;
+        for (k, v) in &self.0.fields {
             map.serialize_entry(k, v)?;
         }
         map.end()
     }
 }
-#[cfg(feature = "serde")]
-struct DataVisitor;
-#[cfg(feature = "serde")]
-impl<'de> Visitor<'de> for DataVisitor {
-    type Value = ForensicData;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-        formatter.write_str("a valid forensic data")
-    }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: serde::de::MapAccess<'de>,
-    {
-        let mut artifact = Artifact::default();
-        let mut fields = BTreeMap::new();
-        while let Some((key, value)) = map.next_entry()? {
-            fields.insert(Cow::Owned(key), value);
-        }
-        if let Some(Field::Text(artf)) = fields.get(ARTIFACT_NAME) {
-            artifact = (&artf[..]).into();
-        }
-        Ok(ForensicData {
-            artifact,
-            fields,
-            provenance: unresolved_deserialized_provenance(),
-            anomalies: Anomalies::default(),
-        })
-    }
-}
-
-/// This field-only JSON representation predates provenance and doesn't
-/// encode it (see [`ProvenanceStore::to_side_table`](crate::provenance::ProvenanceStore::to_side_table)
-/// for the format that does). Mints a fresh id from a throwaway,
-/// immediately-dropped store, so the id is guaranteed to be unresolvable
-/// against any real [`crate::provenance::ProvenanceStore`] a caller queries it
-/// with — [`crate::provenance::ProvenanceStore::confidence`]/`get` degrade
-/// this to `Unknown`/`None` gracefully, the same as any other dangling
-/// reference, rather than silently claiming a specific confidence level this
-/// code has no basis for.
-#[cfg(feature = "serde")]
-fn unresolved_deserialized_provenance() -> ProvenanceId {
-    use crate::provenance::{Acquisition, ProvenanceStore, Recovery, SourceKey};
-    ProvenanceStore::new()
-        .register_source(SourceKey::Synthetic(
-            "forensic_data::deserialize (no provenance in this wire format)".to_string(),
-        ))
-        .mint(Acquisition::LiveApi, Recovery::Allocated)
-}
 
 #[cfg(test)]
 mod data_tests {
-    #[cfg(feature = "serde")]
-    use crate::artifact::{Artifact, WindowsArtifacts};
     use crate::prelude::RegistryArtifacts;
     use crate::utils::testing::test_provenance_id;
 
@@ -523,7 +495,11 @@ mod data_tests {
 
     #[test]
     fn iterate_fields_test() {
-        let mut data = ForensicData::new("host007", RegistryArtifacts::ShellBags.into(), test_provenance_id());
+        let mut data = ForensicData::new(
+            "host007",
+            RegistryArtifacts::ShellBags.into(),
+            test_provenance_id(),
+        );
         data.insert("field001".into(), "value001".into());
         data.insert("field002".into(), "value002".into());
         data.insert("field003".into(), "value003".into());
@@ -537,26 +513,25 @@ mod data_tests {
 
     #[cfg(feature = "serde")]
     #[test]
-    fn should_serialize_data() {
-        let mut data = ForensicData::new("host007", RegistryArtifacts::ShellBags.into(), test_provenance_id());
+    fn fields_only_serializes_the_field_map() {
+        let mut data = ForensicData::new(
+            "host007",
+            RegistryArtifacts::ShellBags.into(),
+            test_provenance_id(),
+        );
         data.insert("field001".into(), "value001".into());
-        data.insert("field002".into(), "value002".into());
-        data.insert("field003".into(), "value003".into());
+        data.insert("field002".into(), true.into());
+        data.insert("field003".into(), vec![0x01u8, 0xfe].into());
         data.insert(
             "field004".into(),
             crate::field::Field::Array(vec!["aaa".into(), "bbb".into()]),
         );
-        let deserialized = serde_json::to_string(&data).unwrap();
         assert_eq!(
-            r#"{"artifact.host":"host007","artifact.name":"Windows::Registry::ShellBags","field001":"value001","field002":"value002","field003":"value003","field004":["aaa","bbb"]}"#,
-            deserialized
+            r#"{"artifact.host":"host007","artifact.name":"Windows::Registry::ShellBags","field001":"value001","field002":true,"field003":"01fe","field004":["aaa","bbb"]}"#,
+            serde_json::to_string(&data.fields_only()).unwrap()
         );
-        let serialized: ForensicData = serde_json::from_str(&deserialized).unwrap();
-        assert_eq!(
-            Artifact::Windows(WindowsArtifacts::Registry(RegistryArtifacts::ShellBags)),
-            serialized.artifact
-        );
-        let deserialized2 = serde_json::to_string(&serialized).unwrap();
-        assert_eq!(deserialized, deserialized2);
+        assert_eq!(data.field_as_bool("field002"), Some(true));
+        assert_eq!(data.field_as_bytes("field003"), Some(&[0x01u8, 0xfe][..]));
+        assert_eq!(data.field_as_u64("field002"), None, "a flag is not a count");
     }
 }

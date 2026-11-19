@@ -5,8 +5,8 @@ pub mod providers;
 pub mod server;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::err::ForensicResult;
 use crate::field::Text;
@@ -83,6 +83,8 @@ impl From<crate::field::Field> for BridgeValue {
             F::F64(v) => BridgeValue::F64(v),
             F::Date(ft) => BridgeValue::Timestamp(ft),
             F::Array(arr) => BridgeValue::Array(arr.into_iter().map(BridgeValue::Text).collect()),
+            F::Bool(v) => BridgeValue::Bool(v),
+            F::Bytes(v) => BridgeValue::Binary(v),
         }
     }
 }

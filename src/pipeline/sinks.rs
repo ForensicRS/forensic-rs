@@ -245,7 +245,7 @@ impl<W: Write + 'static> TriageSink for JsonlTimelineSink<W> {
                 "jsonl_timeline_sink drops provenance, anomalies and confidence; use ProvenanceJsonlSink for output an examiner keeps"
             );
         }
-        match write_json_line(&mut self.writer, data, "JsonlTimelineSink") {
+        match write_json_line(&mut self.writer, &data.fields_only(), "JsonlTimelineSink") {
             Ok(()) => self.record_count += 1,
             Err(e) => {
                 self.errors += 1;
@@ -440,7 +440,8 @@ impl<W: Write, S: Write> ProvenanceJsonlSink<W, S> {
 #[cfg(feature = "serde")]
 #[derive(serde::Serialize)]
 struct ProvenanceRecordLine<'a> {
-    record: &'a ForensicData,
+    // Provenance travels in the sibling fields and the sidecar table.
+    record: crate::data::FieldsOnly<'a>,
     provenance: u32,
     confidence: Confidence,
     /// Omitted entirely when clean, so a clean export stays visually clean
@@ -458,7 +459,7 @@ impl<W: Write + 'static, S: Write + 'static> TriageSink for ProvenanceJsonlSink<
 
     fn on_data(&mut self, data: &ForensicData) -> ForensicResult<()> {
         let line = ProvenanceRecordLine {
-            record: data,
+            record: data.fields_only(),
             provenance: data.provenance().raw(),
             confidence: data.confidence(&self.store),
             anomalies: data.anomalies().flags().names().collect(),

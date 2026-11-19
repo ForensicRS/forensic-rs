@@ -7,7 +7,7 @@ use crate::{
     data::ForensicData,
     err::ForensicError,
     field::Text,
-    provenance::{AnomalyFlags, Anomalies},
+    provenance::{Anomalies, AnomalyFlags},
     utils::time::ForensicTimestamp,
 };
 
@@ -232,7 +232,9 @@ const KNOWN_ANOMALY_FLAGS: [AnomalyFlags; 7] = [
 ];
 
 fn known_anomaly_mask() -> u32 {
-    KNOWN_ANOMALY_FLAGS.iter().fold(0u32, |acc, f| acc | f.bits())
+    KNOWN_ANOMALY_FLAGS
+        .iter()
+        .fold(0u32, |acc, f| acc | f.bits())
 }
 
 /// Accumulates per-flag anomaly counts across a parser run, so cheap,
@@ -341,7 +343,8 @@ impl serde::Serialize for Finding {
             map.serialize_entry("timestamp", ts)?;
         }
         if let Some(data) = &self.related_data {
-            map.serialize_entry("related_data", data)?;
+            // Field map only: a finding is a report line, not the record's export.
+            map.serialize_entry("related_data", &data.fields_only())?;
         }
         if !self.metadata.is_empty() {
             map.serialize_entry("metadata", &self.metadata)?;
