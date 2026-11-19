@@ -13,7 +13,7 @@ pub mod traits;
 use std::sync::Arc;
 
 use crate::{
-    bridge::CancellationToken,
+    core::cancel::CancellationToken,
     err::{ForensicError, ForensicResult},
     traits::forensic::{ArtifactParserFactory, ParserRun},
 };

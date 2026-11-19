@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::{bridge::CancellationToken, field::Text};
+use crate::{core::cancel::CancellationToken, field::Text};
 
 use super::{access::AccessContext, schema::ValueSchema, value::CapabilityValue};
 

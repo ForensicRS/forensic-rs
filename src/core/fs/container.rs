@@ -135,7 +135,7 @@ pub struct ContainerFs {
     base: Arc<dyn FileSystem>,
     resolver: Arc<MountResolver>,
     policy: DescentPolicy,
-    cancellation: crate::bridge::CancellationToken,
+    cancellation: crate::core::cancel::CancellationToken,
 }
 
 impl ContainerFs {
@@ -151,7 +151,7 @@ impl ContainerFs {
             base,
             resolver,
             policy,
-            cancellation: crate::bridge::CancellationToken::default(),
+            cancellation: crate::core::cancel::CancellationToken::default(),
         }
     }
 
@@ -162,15 +162,14 @@ impl ContainerFs {
     }
 
     #[must_use]
-    pub fn with_cancellation(mut self, token: crate::bridge::CancellationToken) -> Self {
+    pub fn with_cancellation(mut self, token: crate::core::cancel::CancellationToken) -> Self {
         self.cancellation = token;
         self
     }
 
     /// Longest ancestor of `path` (inclusive) that `fs` reports as a file, plus the sanitized
     /// remainder below it. Reads no bytes -- only `metadata()` calls, and exactly one on the
-    /// (overwhelmingly common) case where `path` itself already exists in `fs`. Mirrors
-    /// `crate::bridge::providers::VfsProvider::resolve_hook`'s identical walk-up.
+    /// (overwhelmingly common) case where `path` itself already exists in `fs`.
     fn split_at_boundary(fs: &dyn FileSystem, path: &FPath) -> Option<(FPathBuf, FPathBuf)> {
         let mut candidate = FPath::new(path.as_str());
         loop {
@@ -578,7 +577,7 @@ impl PathAttributes for ContainerFs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::CancellationToken;
+    use crate::core::cancel::CancellationToken;
     use crate::core::limits::Limits;
     use crate::traits::format::{FormatFactory, MountContext, MountKind, Mounted, ProbeScore};
     use crate::traits::vfs::FileSystemExt;

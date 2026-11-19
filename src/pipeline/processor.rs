@@ -11,7 +11,7 @@ use std::sync::mpsc::SyncSender;
 
 use crate::{
     artifact::Artifact,
-    bridge::CancellationToken,
+    core::cancel::CancellationToken,
     data::ForensicData,
     err::{ForensicError, ForensicResult},
     pipeline::{

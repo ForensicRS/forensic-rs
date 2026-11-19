@@ -381,7 +381,7 @@ mod tests {
     use std::sync::Arc;
 
     use crate::{
-        bridge::CancellationToken,
+        core::cancel::CancellationToken,
         core::path::FPath,
         data::ForensicData,
         err::{ForensicError, ForensicResult},

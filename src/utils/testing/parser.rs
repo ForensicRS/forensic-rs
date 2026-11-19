@@ -186,7 +186,7 @@ impl ArtifactParserFactory for TestParserFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::CancellationToken;
+    use crate::core::cancel::CancellationToken;
     use crate::core::fs::StdVirtualFS;
     use crate::pipeline::context::TriageContext;
     use crate::pipeline::sources::TriageSources;

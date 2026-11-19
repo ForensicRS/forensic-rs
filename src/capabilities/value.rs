@@ -2,11 +2,14 @@
 
 use std::collections::BTreeMap;
 
+use super::resources::ResourceContent;
+
 use crate::{
     data::ForensicData,
     field::{Field, Text},
     pipeline::finding::Finding,
     provenance::{Anomalies, AnomalyFlags, Confidence},
+    traits::registry::RegValue,
     utils::time::ForensicTimestamp,
 };
 
@@ -84,6 +87,46 @@ impl From<Field> for CapabilityValue {
             Field::Array(values) => Self::Array(values.into_iter().map(Self::Text).collect()),
             Field::Bool(value) => Self::Bool(value),
             Field::Bytes(value) => Self::Bytes(value),
+        }
+    }
+}
+
+impl From<RegValue> for CapabilityValue {
+    /// Registry strings become their decoded text, multi-strings an array of
+    /// texts, integers `U64`, and every binary-shaped type (including an
+    /// unrecognized one) its raw bytes.
+    fn from(value: RegValue) -> Self {
+        match value {
+            RegValue::None => Self::Null,
+            RegValue::SZ(text) | RegValue::ExpandSZ(text) | RegValue::Link(text) => {
+                Self::Text(Text::Owned(text.into_string()))
+            }
+            RegValue::DWord(value) | RegValue::DWordBigEndian(value) => Self::U64(value as u64),
+            RegValue::QWord(value) => Self::U64(value),
+            RegValue::Binary(data)
+            | RegValue::ResourceList(data)
+            | RegValue::FullResourceDescriptor(data)
+            | RegValue::ResourceRequirementsList(data) => Self::Bytes(data),
+            RegValue::Unknown { data, .. } => Self::Bytes(data),
+            RegValue::MultiSZ(strings) => Self::Array(
+                strings
+                    .into_strings()
+                    .into_iter()
+                    .map(|text| Self::Text(Text::Owned(text)))
+                    .collect(),
+            ),
+        }
+    }
+}
+
+impl From<ResourceContent> for CapabilityValue {
+    /// The value of a resource payload: text stays text, bytes stay bytes and a
+    /// structured payload is its value. The media type is dropped.
+    fn from(content: ResourceContent) -> Self {
+        match content {
+            ResourceContent::Text { text, .. } => Self::Text(Text::Owned(text)),
+            ResourceContent::Bytes { data, .. } => Self::Bytes(data),
+            ResourceContent::Structured { value, .. } => value,
         }
     }
 }
@@ -291,6 +334,57 @@ mod tests {
     use compact_str::CompactString;
 
     use super::*;
+
+    #[test]
+    fn reg_value_conversion_keeps_strings_numbers_and_bytes() {
+        assert_eq!(
+            CapabilityValue::from(RegValue::DWord(100)),
+            CapabilityValue::U64(100)
+        );
+        assert_eq!(
+            CapabilityValue::from(RegValue::new_sz("hello")),
+            CapabilityValue::Text(Text::Borrowed("hello"))
+        );
+        assert_eq!(
+            CapabilityValue::from(RegValue::Binary(vec![0xDE, 0xAD])),
+            CapabilityValue::Bytes(vec![0xDE, 0xAD])
+        );
+        assert_eq!(
+            CapabilityValue::from(RegValue::Unknown {
+                ty: 0x99,
+                data: vec![1]
+            }),
+            CapabilityValue::Bytes(vec![1])
+        );
+        assert_eq!(
+            CapabilityValue::from(RegValue::MultiSZ(
+                crate::traits::registry::RegMultiString::from_strings(["a", "b"])
+            )),
+            CapabilityValue::Array(vec![
+                CapabilityValue::Text(Text::Borrowed("a")),
+                CapabilityValue::Text(Text::Borrowed("b")),
+            ])
+        );
+        assert_eq!(CapabilityValue::from(RegValue::None), CapabilityValue::Null);
+    }
+
+    #[test]
+    fn resource_content_conversion_keeps_payload_type() {
+        assert_eq!(
+            CapabilityValue::from(ResourceContent::Bytes {
+                data: vec![1, 2],
+                media_type: None
+            }),
+            CapabilityValue::Bytes(vec![1, 2])
+        );
+        assert_eq!(
+            CapabilityValue::from(ResourceContent::Text {
+                text: "x".to_string(),
+                media_type: Some("text/plain".to_string())
+            }),
+            CapabilityValue::Text(Text::Borrowed("x"))
+        );
+    }
 
     #[test]
     fn field_conversion_preserves_scalar_and_timestamp_types() {

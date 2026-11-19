@@ -152,6 +152,20 @@ pub trait AccessAuditSink: Send + Sync {
 /// belong in the host's audit system, never in a caller-visible result.
 pub trait AccessPolicy: Send + Sync {
     fn evaluate(&self, context: &AccessContext, request: &AccessRequest<'_>) -> AccessDecision;
+
+    /// Whether every [`AccessKind::ListResource`] request for a child of
+    /// `path` in `provider_id` would be allowed, without asking per child.
+    ///
+    /// When this returns `true` the scoped registry lets the provider page the
+    /// listing itself ([`super::ResourceProvider::children_page`]) instead of
+    /// materializing and filtering every child. The default is `false`, which
+    /// always keeps per-child checks (and, for [`AuditedAccessPolicy`], one
+    /// audit record per child). Only answer `true` for a policy that would
+    /// never deny one of those children.
+    #[allow(unused_variables)]
+    fn allows_all_children(&self, context: &AccessContext, provider_id: &str, path: &str) -> bool {
+        false
+    }
 }
 
 /// Decorates an access policy with a trusted audit sink.
@@ -186,6 +200,15 @@ pub struct AllowAllPolicy;
 impl AccessPolicy for AllowAllPolicy {
     fn evaluate(&self, _context: &AccessContext, _request: &AccessRequest<'_>) -> AccessDecision {
         AccessDecision::Allow
+    }
+
+    fn allows_all_children(
+        &self,
+        _context: &AccessContext,
+        _provider_id: &str,
+        _path: &str,
+    ) -> bool {
+        true
     }
 }
 

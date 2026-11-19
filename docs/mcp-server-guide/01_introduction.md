@@ -112,7 +112,7 @@ The `AccessPolicy` trait evaluates whether a principal can perform an operation.
 | **Protocol** | Custom bridge protocol | Standard MCP |
 | **Audience** | Human operators | AI models |
 
-ForensicBridge and MCP share the same underlying providers but serve different consumers.
+ForensicBridge and MCP share the same underlying `ResourceProvider`s and the same access-policy checks (the bridge worker answers through a `ScopedCapabilityRegistry` too), but serve different consumers.
 
 ## Next Steps
 

@@ -115,13 +115,19 @@ impl ScopedCapabilityRegistry<'_> {
             .collect()
     }
 
-    /// List authorized children after filtering every child before pagination.
+    /// List authorized children of `path`, one page at a time.
+    ///
+    /// Entries keep the provider's order. When the policy grants every child
+    /// of `path` ([`AccessPolicy::allows_all_children`]), the provider pages
+    /// the listing itself ([`ResourceProvider::children_page`]); otherwise
+    /// every child is filtered before pagination so hidden entries never
+    /// influence public totals or cursors.
     pub fn list_resources(
         &self,
         provider_id: &str,
         path: &str,
         page: PageRequest,
-        cancellation: &crate::bridge::CancellationToken,
+        cancellation: &crate::core::cancel::CancellationToken,
     ) -> CapabilityResult<Page<ResourceEntry>> {
         let provider = self.visible_resource_provider(provider_id)?;
         if !self.allows(AccessKind::ListResource, provider_id, Some(path)) {
@@ -133,7 +139,27 @@ impl ScopedCapabilityRegistry<'_> {
                 "operation cancelled",
             ));
         }
-        let mut visible_entries: Vec<ResourceEntry> = provider
+        if self
+            .registry
+            .policy
+            .allows_all_children(&self.context, provider_id, path)
+        {
+            let page = provider.children_page(path, page, cancellation)?;
+            // Dropping a foreign entry here would leave `total` wrong, so a
+            // provider that reports one is a provider bug, not a filter case.
+            if page
+                .entries
+                .iter()
+                .any(|entry| entry.id.provider != provider_id)
+            {
+                return Err(CapabilityError::new(
+                    CapabilityErrorKind::Internal,
+                    "resource provider returned an entry of another provider",
+                ));
+            }
+            return Ok(page);
+        }
+        let visible_entries: Vec<ResourceEntry> = provider
             .children(path, cancellation)?
             .into_iter()
             .filter(|entry| {
@@ -141,23 +167,7 @@ impl ScopedCapabilityRegistry<'_> {
                     && self.allows(AccessKind::ListResource, provider_id, Some(&entry.id.path))
             })
             .collect();
-        visible_entries.sort_by(|left, right| left.id.cmp(&right.id));
-        let total = visible_entries.len() as u64;
-        let entries: Vec<ResourceEntry> = visible_entries
-            .into_iter()
-            .skip(page.offset as usize)
-            .take(page.limit as usize)
-            .collect();
-        let next_offset = page
-            .offset
-            .checked_add(entries.len() as u64)
-            .filter(|next| *next < total);
-        Ok(Page {
-            entries,
-            total,
-            offset: page.offset,
-            next_offset,
-        })
+        Ok(Page::from_vec(visible_entries, page))
     }
 
     /// Read a caller-authorized resource. Hidden and missing resources share
@@ -165,7 +175,7 @@ impl ScopedCapabilityRegistry<'_> {
     pub fn read_resource(
         &self,
         id: &ResourceId,
-        cancellation: &crate::bridge::CancellationToken,
+        cancellation: &crate::core::cancel::CancellationToken,
     ) -> CapabilityResult<ResourceContent> {
         let provider = self.visible_resource_provider(&id.provider)?;
         if !self.allows(AccessKind::ReadResource, &id.provider, Some(&id.path)) {
@@ -178,7 +188,7 @@ impl ScopedCapabilityRegistry<'_> {
     pub fn resource_metadata(
         &self,
         id: &ResourceId,
-        cancellation: &crate::bridge::CancellationToken,
+        cancellation: &crate::core::cancel::CancellationToken,
     ) -> CapabilityResult<ResourceMetadata> {
         let provider = self.visible_resource_provider(&id.provider)?;
         if !self.allows(AccessKind::ReadResource, &id.provider, Some(&id.path)) {
@@ -203,7 +213,7 @@ impl ScopedCapabilityRegistry<'_> {
         &self,
         provider_id: &str,
         path: &str,
-        cancellation: &crate::bridge::CancellationToken,
+        cancellation: &crate::core::cancel::CancellationToken,
     ) -> CapabilityResult<Vec<ToolDescriptor>> {
         let provider = self.visible_resource_provider(provider_id)?;
         if !self.allows(AccessKind::ListResource, provider_id, Some(path)) {
@@ -295,7 +305,7 @@ impl ScopedCapabilityRegistry<'_> {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use crate::{bridge::CancellationToken, field::Text};
+    use crate::{core::cancel::CancellationToken, field::Text};
 
     use super::*;
     use crate::capabilities::{
@@ -303,8 +313,8 @@ mod tests {
         CapabilityValue, ToolContent, ToolHints, ValueSchema, ValueType,
     };
     use crate::capabilities::{
-        PageRequest, ResourceContent, ResourceEntry, ResourceId, ResourceKind, ResourceMetadata,
-        ResourceProvider, ResourceProviderDescriptor,
+        Page, PageRequest, ResourceContent, ResourceEntry, ResourceId, ResourceKind,
+        ResourceMetadata, ResourceProvider, ResourceProviderDescriptor,
     };
 
     struct TestTool {
@@ -597,6 +607,124 @@ mod tests {
         assert_eq!(page.next_offset, None);
     }
 
+    /// A provider that pages itself and refuses to materialize its listing.
+    struct SelfPagingProvider {
+        descriptor: ResourceProviderDescriptor,
+    }
+
+    impl ResourceProvider for SelfPagingProvider {
+        fn descriptor(&self) -> &ResourceProviderDescriptor {
+            &self.descriptor
+        }
+
+        fn children(
+            &self,
+            _path: &str,
+            _cancellation: &CancellationToken,
+        ) -> CapabilityResult<Vec<ResourceEntry>> {
+            Err(CapabilityError::new(
+                CapabilityErrorKind::Unavailable,
+                "listing too large to materialize",
+            ))
+        }
+
+        fn children_page(
+            &self,
+            _path: &str,
+            page: PageRequest,
+            _cancellation: &CancellationToken,
+        ) -> CapabilityResult<Page<ResourceEntry>> {
+            let entries = (page.offset..(page.offset + page.limit).min(1_000_000))
+                .map(|index| ResourceEntry {
+                    id: ResourceId::new(self.descriptor.id.clone(), index.to_string()),
+                    name: index.to_string(),
+                    kind: ResourceKind::Leaf,
+                    description: None,
+                })
+                .collect();
+            Ok(Page::with_total(entries, 1_000_000, page.offset))
+        }
+
+        fn read(
+            &self,
+            _path: &str,
+            _cancellation: &CancellationToken,
+        ) -> CapabilityResult<ResourceContent> {
+            Err(CapabilityError::not_found())
+        }
+
+        fn metadata(
+            &self,
+            _path: &str,
+            _cancellation: &CancellationToken,
+        ) -> CapabilityResult<ResourceMetadata> {
+            Ok(ResourceMetadata::default())
+        }
+    }
+
+    #[test]
+    fn unrestricted_policy_lets_the_provider_page_itself() {
+        let provider = Arc::new(SelfPagingProvider {
+            descriptor: ResourceProviderDescriptor {
+                id: "huge".to_string(),
+                title: "huge".to_string(),
+                description: "self-paging".to_string(),
+            },
+        });
+        let mut registry = CapabilityRegistry::new(Arc::new(AllowAllPolicy));
+        registry
+            .register_resource_provider(provider.clone())
+            .unwrap();
+        let page = registry
+            .scope(AccessContext::new("analyst", "tenant"))
+            .list_resources(
+                "huge",
+                "",
+                PageRequest::new(10, 2),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(page.total, 1_000_000);
+        assert_eq!(page.entries[0].name, "10");
+        assert_eq!(page.next_offset, Some(12));
+
+        // An audited policy keeps per-child checks, so it needs the full listing.
+        let sink = Arc::new(CollectingAuditSink::default());
+        let audited = Arc::new(AuditedAccessPolicy::new(Arc::new(AllowAllPolicy), sink));
+        let mut registry = CapabilityRegistry::new(audited);
+        registry.register_resource_provider(provider).unwrap();
+        let error = registry
+            .scope(AccessContext::new("analyst", "tenant"))
+            .list_resources(
+                "huge",
+                "",
+                PageRequest::new(0, 2),
+                &CancellationToken::new(),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, CapabilityErrorKind::Unavailable);
+    }
+
+    #[test]
+    fn filtered_listing_keeps_the_provider_order() {
+        let mut registry = CapabilityRegistry::new(Arc::new(ResourcePolicy));
+        registry
+            .register_resource_provider(Arc::new(TestResourceProvider::new("evidence")))
+            .unwrap();
+        let page = registry
+            .scope(AccessContext::new("analyst", "tenant"))
+            .list_resources(
+                "evidence",
+                "",
+                PageRequest::new(0, 10),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        let paths: Vec<&str> = page.entries.iter().map(|e| e.id.path.as_str()).collect();
+        assert_eq!(paths, vec!["public-a", "public-c"]);
+        assert_eq!(page.next_offset, None);
+    }
+
     #[test]
     fn denied_resource_read_is_not_disclosed() {
         let mut registry = CapabilityRegistry::new(Arc::new(ResourcePolicy));
@@ -699,8 +827,12 @@ mod tests {
             match (request.kind, request.capability_id, request.target) {
                 (AccessKind::DiscoverResourceProvider, "actionable", None) => AccessDecision::Allow,
                 (AccessKind::ListResource, "actionable", Some("matching")) => AccessDecision::Allow,
-                (AccessKind::ListResource, "actionable", Some("unmatched")) => AccessDecision::Allow,
-                (AccessKind::ListResource, "actionable", Some("denied-path")) => AccessDecision::Deny,
+                (AccessKind::ListResource, "actionable", Some("unmatched")) => {
+                    AccessDecision::Allow
+                }
+                (AccessKind::ListResource, "actionable", Some("denied-path")) => {
+                    AccessDecision::Deny
+                }
                 (AccessKind::DiscoverTool, "visible.tool", None) => AccessDecision::Allow,
                 (AccessKind::DiscoverTool, "hidden.tool", None) => AccessDecision::Deny,
                 _ => AccessDecision::Deny,

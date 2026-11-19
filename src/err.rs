@@ -482,7 +482,7 @@ pub enum ForensicError {
     },
 
     /// The operation was cancelled through a
-    /// [`CancellationToken`](crate::bridge::CancellationToken) before it
+    /// [`CancellationToken`](crate::core::cancel::CancellationToken) before it
     /// finished. Not a failure of the evidence or of the code.
     Cancelled {
         /// The component that observed the cancellation (`"MountResolver"`, ...).

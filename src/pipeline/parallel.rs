@@ -60,7 +60,7 @@ use std::thread;
 use compact_str::CompactString;
 
 use crate::{
-    bridge::CancellationToken,
+    core::cancel::CancellationToken,
     data::ForensicData,
     err::{ForensicError, ForensicResult},
     traits::forensic::{ArtifactParserFactory, ParserRun},

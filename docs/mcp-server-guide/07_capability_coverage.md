@@ -18,7 +18,7 @@ references against the current source before relying on them — this page will 
 |---|---|---|---|
 | Tools | ✅ Implemented & demonstrated | `src/capabilities/tools.rs`, `examples/mcp_stdio_server.rs` | `tools/list`/`tools/call` fully wired end to end. |
 | Resources | ✅ Implemented & demonstrated | `src/capabilities/resources.rs`, `src/bridge/providers.rs`, `examples/mcp_stdio_server.rs` | The example registers a chrooted `VfsProvider` and serves `resources/list`/`resources/read` over `forensic://{provider}/{path}` URIs, including lazy on-demand mounting into nested containers (zip-style) — see "Nested/Cross-Family Resource Design" below. |
-| Node actions | ✅ Implemented, no example wiring | `ResourceProvider::actions()`, `ScopedCapabilityRegistry::list_node_actions()` (`src/capabilities/registry.rs`), `ProviderHook::action_ids()`/`virtual_action_ids()` (`src/bridge/hooks.rs`) | Discovery link from a resource node to already-registered tool IDs that apply to it — see [Node Actions](./04_tutorial/06_resources.md#node-actions-linking-resources-to-tools). Rust-API-level only; no MCP method for it exists, so `examples/mcp_stdio_server.rs` doesn't wire it into a JSON-RPC verb. |
+| Node actions | ✅ Implemented, no example wiring | `ResourceProvider::actions()`, `ScopedCapabilityRegistry::list_node_actions()` (`src/capabilities/registry.rs`), `ProviderHook::action_ids()`/`virtual_action_ids()` (`src/capabilities/hooks.rs`) | Discovery link from a resource node to already-registered tool IDs that apply to it — see [Node Actions](./04_tutorial/06_resources.md#node-actions-linking-resources-to-tools). Rust-API-level only; no MCP method for it exists, so `examples/mcp_stdio_server.rs` doesn't wire it into a JSON-RPC verb. |
 | Progress notifications | ✅ Implemented & demonstrated | `src/capabilities/tools.rs` (`ProgressReporter`) | Real `notifications/progress` emission in the example. |
 | Cancellation | ✅ Implemented & demonstrated | `src/bridge/mod.rs` (`CancellationToken`), `examples/mcp_stdio_server.rs` | `tools/call` runs on a worker thread; `notifications/cancelled` (keyed by `requestId`, per spec) reaches and cancels the matching in-flight call. |
 | Resource templates | ❌ Not implemented | — | No URI-template concept; navigation is `children()`-based only. |
@@ -191,16 +191,14 @@ cover this:
 
 - **Same-family virtual structure** (a *value* recovered from one provider secretly
   contains more structure — shellbags packed inside a binary registry value):
-  `ProviderHook` (`src/bridge/hooks.rs`). Injects virtual children under a
-  `[hookname]` path segment, still inside the *same* provider, still speaking the
-  *same* generic `BridgeValue` model. Already wired through to the MCP-facing
-  `ResourceProvider` surface. `virtual_children()`/`read_virtual()` both support real
-  multi-level nesting below `[hookname]` — a hook self-routes on the full remaining
-  sub-path it's handed, not just a single flat level. `RegistryProvider` dispatches
-  through the `[hookname]` marker as before; `VfsProvider` now dispatches its hooks
-  too (previously registered but never consulted) using a marker-free convention — a
-  recognized file's own path "becomes" the hook's children, since a file has no real
-  children of its own to collide with.
+  `ProviderHook` (`src/capabilities/hooks.rs`), attached to any `ResourceProvider` with
+  `HookedProvider`. Injects virtual children under a `[hookname]` path segment, still
+  inside the *same* provider, speaking the same `CapabilityValue`/`ResourceEntry`/
+  `ResourceContent` model as every other resource. `virtual_children()`/`read_virtual()`
+  both support real multi-level nesting below `[hookname]` — a hook self-routes on the
+  full remaining sub-path it's handed, not just a single flat level. The same convention
+  holds for every provider, the filesystem included: a recognized file lists a
+  `[hookname]` child (`.../Amcache.hve/[amcache]/Applications`).
 - **Cross-family containment/interpretation/embedding** (a *file* that, opened,
   turns out to be a whole different kind of source — a zip, an E01, a registry
   hive, a database, a structured object's embedded children): one unified

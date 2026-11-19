@@ -3,9 +3,9 @@ use std::sync::{Arc, OnceLock};
 
 use crate::{
     artifact::Artifact,
-    bridge::CancellationToken,
     catalog::{ArtifactResolution, LocatedFiles, Os, expand, locate_files, resolve_expansion},
     context::ForensicContext,
+    core::cancel::CancellationToken,
     core::locator::{EvidenceLocator, LocatorSegment},
     err::ForensicError,
     field::{Field, Ip, Text},

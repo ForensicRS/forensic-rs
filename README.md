@@ -33,7 +33,7 @@ In this way, the same tools can be used if we want to make a triage processor li
 * **Binary Unpacking**: Safe integer extraction helpers for parsing binary forensic artifacts. See [`src/utils/unpack.rs`](./src/utils/unpack.rs).
 * **ECS Field Dictionary**: ~80 Elastic Common Schema field name constants for consistent artifact field naming. See [`src/dictionary.rs`](./src/dictionary.rs).
 * **User Activity Tracking**: `ForensicActivity` with enriched `ProgramExecution` (arguments, working directory, run count) and extended `FileSystemActivity` variants (Rename, Read, Write). See [`src/activity.rs`](./src/activity.rs).
-* **ForensicBridge**: A channel-based multi-threaded bridge that exposes all artifact domains (registry, VFS, event logs, databases) as navigable trees for UI consumers such as VSCode extensions. Supports pagination, cooperative cancellation, and extensible `ProviderHook`s for injecting virtual parsed nodes. See [`src/bridge/`](./src/bridge/).
+* **Resource providers and ForensicBridge**: one provider contract, `ResourceProvider`, exposes every artifact domain (registry, VFS, event logs, databases) as a navigable, pageable tree. `HookedProvider` adds `ProviderHook`s that inject virtual parsed nodes on any provider. The same providers are served, through the same access-policy checks, to MCP-style servers (`ScopedCapabilityRegistry`) and to UI consumers such as VSCode extensions via `ForensicBridge`, a channel-based worker thread with a cloneable blocking `BridgeClient`. See [`src/capabilities/`](./src/capabilities/) and [`src/bridge/`](./src/bridge/).
 * **MCP capability integration**: Protocol-neutral, caller-scoped tools and resources for external MCP servers, including non-disclosing access control, source guards, progress, cancellation, and trusted audit records. See the [MCP Server Developer Guide](./docs/mcp-server-guide/).
 
 
@@ -257,34 +257,113 @@ fn count_failed_logons(reader: &dyn EventLogReader) -> ForensicResult<u32> {
 
 Query filters are optional and combinable — an empty `EventLogQuery::new()` matches all events. Multiple values within one filter are OR'd; distinct filter fields are AND'd.
 
-### ForensicBridge Example
+### Resource Providers and ForensicBridge Example
 
-`ForensicBridge` exposes all artifact domains (registry, VFS, event logs, databases) as navigable trees consumable by any UI layer (VSCode extensions, web frontends, etc.) via a thread-safe channel-based protocol.
+Every artifact domain is exposed through one trait,
+`capabilities::ResourceProvider`: a read-only tree of `ResourceEntry` nodes
+(`Container`, `Leaf`, or hook-made `Virtual`) addressed by a `ResourceId`
+(provider ID + path), with `ResourceContent` payloads, `ResourceMetadata`,
+`CapabilityValue` values and `CapabilityError` errors. The built-in providers
+are `RegistryProvider`, `VfsProvider`, `EventLogProvider` and
+`DatabaseProvider` (`capabilities::providers`). A provider with a huge listing
+can page it itself by overriding `children_page()`.
 
-```rust
+Two front ends serve the same providers, and both answer through the
+policy-checked `ScopedCapabilityRegistry`:
+
+- an MCP-style server registers providers in a `CapabilityRegistry` and scopes
+  it to each authenticated caller (see the [MCP Server Developer Guide](./docs/mcp-server-guide/));
+- a UI uses `ForensicBridge`, a worker thread that owns its own registry and
+  answers a cloneable, blocking `BridgeClient`:
+
+```rust,ignore
 use std::sync::Arc;
 use forensic_rs::bridge::server::ForensicBridgeBuilder;
-use forensic_rs::bridge::providers::{RegistryProvider, VfsProvider};
-use forensic_rs::core::fs::stdfs::StdVirtualFS;
+use forensic_rs::capabilities::{RegistryProvider, VfsProvider};
+use forensic_rs::core::fs::StdVirtualFS;
 
-// Build the bridge — all providers are owned by the worker thread
+// Defaults to AllowAllPolicy (a trusted local UI); use .with_policy(...) and
+// .with_access_context(...) for anything else, .add_tool(...) for node actions.
 let client = ForensicBridgeBuilder::new()
     .add_provider(RegistryProvider::new(my_registry))          // my_registry: Arc<dyn Registry>
     .add_provider(VfsProvider::new(Arc::new(StdVirtualFS::new())))
-    .spawn();              // → BridgeClient (Clone + Send)
+    .spawn()?;             // → BridgeClient (Clone + Send); Conflict on duplicate provider IDs
 
-// The client can be cloned and sent across threads
-let providers = client.list_providers()?;       // ["Registry", "FileSystem"]
-let (children, total) = client.children("Registry", "HKLM\\SOFTWARE", 0, 50)?;
-let value = client.read("Registry", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProductName")?;
-let meta  = client.metadata("Registry", "HKLM\\SOFTWARE")?;
+// Providers are addressed by descriptor ID ("registry", "filesystem").
+let providers = client.list_providers()?;                    // Vec<ResourceProviderDescriptor>
+let page = client.children_page("registry", "HKEY_LOCAL_MACHINE\\SOFTWARE", 0, 50)?;
+println!("{} of {} children", page.entries.len(), page.total);
+let value = client.read("registry", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProductName")?;
+let meta  = client.metadata("registry", "HKEY_LOCAL_MACHINE\\SOFTWARE")?;
+let (cancel, pending) = client.children_cancellable("filesystem", "/", 0, 100)?;
 
-client.shutdown();
+client.shutdown()?;
 ```
 
-VFS bridge metadata represents unavailable timestamps as `BridgeValue::Null`;
-an epoch timestamp remains a `BridgeValue::Timestamp` and is therefore
-distinguishable from missing metadata.
+Every call returns the registry's own `CapabilityError`: a provider or path the
+policy hides is `NotFound`, exactly like a missing one; a stopped worker or a
+`with_timeout()` expiry is `Unavailable`. VFS metadata represents unavailable
+timestamps as `CapabilityValue::Null`; an epoch timestamp remains a
+`CapabilityValue::Timestamp` and is therefore distinguishable from missing
+metadata.
+
+**ProviderHooks** inject virtual parsed children below matching nodes of *any*
+provider. This is useful for domain-specific interpretation of raw artifact
+data — for example, a shellbag hook can parse the binary contents of `BagMRU`
+registry values and expose them as decoded folder entries, or a hook can
+recognize an `Amcache.hve` inside a filesystem and expose its parsed records
+(see `frnsc-amcache/examples/bridge_amcache.rs`), without any change to the
+provider itself. A hook first filters by path (`matches_path`), then inspects
+the node's value (`matches_value`; a filesystem file shows hooks only its first
+`HOOK_PROBE_LEN` bytes):
+
+```rust,ignore
+use forensic_rs::capabilities::hooks::{HookedProvider, ProviderHook, VirtualEntry};
+use forensic_rs::prelude::*;
+
+struct ShellbagHook;
+
+impl ProviderHook for ShellbagHook {
+    fn name(&self) -> &str { "shellbag" }
+
+    fn matches_path(&self, path: &str) -> bool {
+        path.contains("BagMRU")
+    }
+
+    fn matches_value(&self, _path: &str, value: &CapabilityValue) -> bool {
+        matches!(value, CapabilityValue::Bytes(_))
+    }
+
+    fn virtual_children(&self, parent_path: &str, parent_value: &CapabilityValue,
+                        virtual_path: &str, page: PageRequest,
+                        cancellation: &CancellationToken) -> CapabilityResult<Page<VirtualEntry>> {
+        // `virtual_path` is "" for this hook's own root, or a nested sub-path
+        // (e.g. "Desktop") for a deeper listing within `[shellbag]`.
+        // Parse `parent_value` and return one page of decoded folder entries.
+        todo!()
+    }
+
+    fn read_virtual(&self, parent_path: &str, virtual_path: &str,
+                    cancellation: &CancellationToken) -> CapabilityResult<ResourceContent> {
+        todo!()
+    }
+}
+
+let registry = HookedProvider::new(RegistryProvider::new(my_registry))   // my_registry: Arc<dyn Registry>
+    .with_hook(ShellbagHook)?;                                           // Conflict on a duplicate hook name
+let client = ForensicBridgeBuilder::new().add_provider(registry).spawn()?;
+```
+
+A matched node lists one extra child per matching hook, named `[hookname]`, so
+virtual children never collide with real ones; everything below that segment
+is served by the hook (`virtual_children`, `read_virtual`, `metadata_virtual`,
+`virtual_action_ids`), after the node is re-checked against the hook:
+```
+HKCU\Software\Microsoft\Windows\Shell\BagMRU\0                     ← real value
+HKCU\Software\Microsoft\Windows\Shell\BagMRU\0\[shellbag]          ← hook root (virtual)
+HKCU\Software\Microsoft\Windows\Shell\BagMRU\0\[shellbag]\Desktop  ← decoded entry
+Windows/AppCompat/Programs/Amcache.hve/[amcache]/Applications/0  ← same convention on a VFS
+```
 
 ### Parallel Pipeline Example
 
@@ -304,50 +383,6 @@ When auto-matching parsers to analysis modules, use
 without constructing the parser. This prevents expensive unmatched parsers
 from being created only to inspect their metadata.
 
-**ProviderHooks** let you inject virtual parsed children into bridge tree nodes. This is useful for domain-specific interpretation of raw artifact data — for example, a shellbag hook can parse the binary contents of `BagMRU` registry values and expose them as decoded folder tree entries in the bridge UI without any changes to the provider itself:
-
-```rust
-use forensic_rs::bridge::hooks::{ProviderHook, virtual_segment};
-use forensic_rs::bridge::{BridgeValue, NodeEntry, NodeType};
-
-struct ShellbagHook;
-
-impl ProviderHook for ShellbagHook {
-    fn name(&self) -> &str { "shellbag" }
-
-    fn matches_path(&self, path: &str) -> bool {
-        path.contains("BagMRU")
-    }
-
-    fn matches_value(&self, _path: &str, value: &BridgeValue) -> bool {
-        matches!(value, BridgeValue::Binary(_))
-    }
-
-    fn virtual_children(&self, parent_path: &str, parent_value: &BridgeValue,
-                         virtual_path: &str, offset: u64, limit: u64) -> ForensicResult<(Vec<NodeEntry>, u64)> {
-        // `virtual_path` is "" for this hook's own root, or a nested sub-path
-        // (e.g. "Desktop") for a deeper listing within `[shellbag]`.
-        // parse `parent_value` binary data and return decoded folder entries
-        // virtual child paths: `{parent_path}\[shellbag]\Desktop` etc.
-        todo!()
-    }
-
-    fn read_virtual(&self, parent_path: &str, virtual_child: &str) -> ForensicResult<BridgeValue> {
-        todo!()
-    }
-}
-
-let client = ForensicBridgeBuilder::new()
-    .add_provider(RegistryProvider::new(my_registry).with_hook(Box::new(ShellbagHook)))    // my_registry: Arc<dyn Registry>
-    .spawn();
-```
-
-Virtual path segments use the `[hookname]` convention so they never collide with real children:
-```
-HKCU\Software\Microsoft\Windows\Shell\BagMRU\0             ← real key
-HKCU\Software\Microsoft\Windows\Shell\BagMRU\0\[shellbag]  ← hook root (virtual)
-HKCU\Software\Microsoft\Windows\Shell\BagMRU\0\[shellbag]\Desktop  ← decoded entry
-```
 
 ## Logs
 To simplify the development of modules, plugins and libraries its availabe some macros with the same syntax as that of the [log](https://crates.io/crates/log) crate:

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::artifact::Artifact;
-use crate::bridge::CancellationToken;
+use crate::core::cancel::CancellationToken;
 use crate::data::ForensicData;
 use crate::err::ForensicResult;
 use crate::pipeline::context::{ParseContext, TriageContext};

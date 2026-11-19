@@ -376,8 +376,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::bridge::CancellationToken;
     use crate::catalog::{ArtifactDefinition, RegistryValueRef, SliceCatalog, SourceEntry};
+    use crate::core::cancel::CancellationToken;
     use crate::pipeline::context::TriageContext;
     use crate::pipeline::sources::TriageSources;
     use crate::utils::testing::{TestingRegistry, collect_run};

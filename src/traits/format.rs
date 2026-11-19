@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use compact_str::CompactString;
 
-use crate::bridge::CancellationToken;
+use crate::core::cancel::CancellationToken;
 use crate::core::limits::{Limits, SpillStore};
 use crate::core::locator::{EvidenceLocator, LocatorSegment};
 use crate::core::path::FPathBuf;

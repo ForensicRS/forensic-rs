@@ -1,4 +1,5 @@
-use super::CancellationToken;
+use crate::capabilities::PageRequest;
+use crate::core::cancel::CancellationToken;
 
 // ============================================================================
 // BridgeRequest
@@ -6,27 +7,29 @@ use super::CancellationToken;
 
 /// Requests sent from `BridgeClient` to the `ForensicBridge` worker thread.
 ///
-/// All requests except `Shutdown` carry a `CancellationToken` so that callers
-/// can abort long-running operations.
+/// `provider` is a provider's stable ID (its
+/// [`crate::capabilities::ResourceProviderDescriptor::id`], e.g. `"registry"`
+/// or `"filesystem"`), not its title. All requests except `ListProviders` and
+/// `Shutdown` carry a `CancellationToken` so callers can abort long-running
+/// operations.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum BridgeRequest {
-    /// List the names of all registered providers.
+    /// List the providers the bridge's access context may discover.
     ListProviders,
 
-    /// List the children of a node in a provider's tree, paginated.
+    /// List one page of the children of a node.
     ///
-    /// `offset` and `limit` control pagination. A `limit` of `u64::MAX` returns
-    /// all children from `offset` onwards (use with caution on large trees).
+    /// A `limit` of `u64::MAX` returns all children from `offset` onwards
+    /// (use with caution on large trees).
     Children {
         provider: String,
         path: String,
-        offset: u64,
-        limit: u64,
+        page: PageRequest,
         cancel: CancellationToken,
     },
 
-    /// Read the value of a leaf node.
+    /// Read a node's content.
     Read {
         provider: String,
         path: String,
@@ -40,7 +43,7 @@ pub enum BridgeRequest {
         cancel: CancellationToken,
     },
 
-    /// List command/tool IDs applicable to a node.
+    /// List the registered tool IDs applicable to a node.
     Actions {
         provider: String,
         path: String,

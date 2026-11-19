@@ -9,7 +9,7 @@ Wrap `FileSystem` as an MCP resource provider.
 ```rust
 use std::sync::Arc;
 use forensic_rs::prelude::*;
-use forensic_rs::bridge::providers::VfsProvider;
+use forensic_rs::capabilities::providers::VfsProvider;
 
 pub struct FileSystemResourceProvider {
     vfs: Arc<dyn FileSystem>,
@@ -104,7 +104,7 @@ Wrap `Registry` as a resource provider.
 ```rust
 use std::sync::Arc;
 use forensic_rs::prelude::*;
-use forensic_rs::bridge::providers::RegistryProvider;
+use forensic_rs::capabilities::providers::RegistryProvider;
 
 pub struct RegistryResourceProvider {
     registry: Arc<dyn Registry>,

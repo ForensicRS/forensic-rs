@@ -3,10 +3,17 @@
 //! This module deliberately does not depend on an MCP SDK, JSON-RPC transport,
 //! or asynchronous runtime. External servers authenticate callers, construct an
 //! [`access::AccessContext`], and use it to obtain a scoped capability view.
+//!
+//! [`ResourceProvider`] is the single provider contract for exposing evidence
+//! as a navigable tree. The built-in providers live in [`providers`], hooks
+//! that add parsed virtual children in [`hooks`], and both the scoped registry
+//! (MCP-style servers) and the threaded [`crate::bridge`] (UI clients) serve
+//! the same providers through the same access policy checks.
 
 pub mod access;
-pub mod bridge_adapter;
+pub mod hooks;
 pub mod pipeline;
+pub mod providers;
 pub mod registry;
 pub mod resources;
 pub mod schema;
@@ -18,15 +25,16 @@ pub use access::{
     AccessAuditEvent, AccessAuditSink, AccessContext, AccessDecision, AccessKind, AccessPolicy,
     AccessRequest, AllowAllPolicy, AuditedAccessPolicy, DenyAllPolicy,
 };
-pub use bridge_adapter::BridgeResourceProvider;
+pub use hooks::{HookedProvider, ProviderHook, VirtualEntry};
 pub use pipeline::{
     AccessRequirements, AuthorizedPipelineContext, AuthorizedSourceFactory, PipelineSourceKind,
     PipelineTaskFactory, PipelineTaskTool,
 };
+pub use providers::{DatabaseProvider, EventLogProvider, RegistryProvider, VfsProvider};
 pub use registry::{CapabilityRegistry, ScopedCapabilityRegistry};
 pub use resources::{
-    Page, PageRequest, ResourceContent, ResourceEntry, ResourceId, ResourceKind, ResourceMetadata,
-    ResourceProvider, ResourceProviderDescriptor,
+    HOOK_PROBE_LEN, Page, PageRequest, ResourceContent, ResourceEntry, ResourceId, ResourceKind,
+    ResourceMetadata, ResourceProvider, ResourceProviderDescriptor,
 };
 pub use schema::{ObjectSchema, ValueSchema, ValueType};
 pub use source_guards::{

@@ -43,11 +43,12 @@ src/
     source_guards.rs  — AuthorizedVirtualFileSystem, AuthorizedRegistryReader, AuthorizedEventLogReader, AuthorizedForensicDb (path/policy-checking wrappers around the core source traits)
     registry.rs       — CapabilityRegistry, ScopedCapabilityRegistry (caller-scoped discovery/invocation of tools and resource providers)
     tools.rs          — ForensicTool, ToolDescriptor, ToolHints, ToolContent, ToolResult, InvocationContext, ProgressReporter, CapabilityError
-    resources.rs      — ResourceProvider, ResourceId, ResourceEntry, ResourceMetadata, ResourceContent, ResourceKind, Page/PageRequest
+    resources.rs      — ResourceProvider (the only provider trait: children, children_page, read, metadata, actions, probe_value), ResourceId, ResourceEntry, ResourceMetadata, ResourceContent, ResourceKind, Page/PageRequest, HOOK_PROBE_LEN
+    providers.rs      — RegistryProvider, VfsProvider, EventLogProvider, DatabaseProvider (built-in ResourceProviders over the core traits)
+    hooks.rs          — ProviderHook trait, VirtualEntry, HookedProvider (attaches hooks to any ResourceProvider, serves `[hookname]` virtual paths), virtual_segment(), split_virtual_path(), inject_hook_children(), collect_hook_actions()
     schema.rs         — ValueType, ValueSchema, ObjectSchema (native JSON-Schema-like model for tool/resource inputs and outputs)
     value.rs          — CapabilityValue (lossless, protocol-neutral value type exchanged by tools/resource providers)
     pipeline.rs       — PipelineSourceKind, AccessRequirements, AuthorizedSourceFactory, PipelineTaskFactory, PipelineTaskTool (authorization prerequisites for wiring an Analyzer into a capability tool)
-    bridge_adapter.rs — BridgeResourceProvider (adapts a legacy `ForensicProvider` bridge provider to the protocol-neutral ResourceProvider API)
   catalog/            — Artifact locations: where on a host an artifact lives, in the ForensicArtifacts definition vocabulary (the data itself lives in frnsc-artifacts; not the same as provenance::Locus)
     mod.rs            — ArtifactSource, ArtifactDefinition, SourceEntry, RegistryValueRef, Os, Separator, ArtifactCatalog (lookup by name or alias)
     slice.rs          — SliceCatalog, CatalogIndexEntry: sorted-slice catalog, built at run time (`new`) or over generated `static` data (`from_static` + `validate`)
@@ -80,14 +81,13 @@ src/
     reader.rs         — ByteReader (zero-copy, position-tracking cursor over &[u8])
     from_bytes.rs      — FromBytes (raw-bytes-to-typed-struct trait)
     mod.rs             — read_to_reader()
-  bridge/             — Multi-provider UI bridge (channel-based, thread-safe)
-    mod.rs            — CancellationToken, BridgeValue, DataOrigin, NodeType, NodeEntry, BridgeResponse, ForensicProvider trait
-    client.rs         — BridgeClient: Clone+Send handle; list_providers, children, read, metadata, shutdown
-    server.rs         — ForensicBridge worker loop, ForensicBridgeBuilder
-    protocol.rs       — BridgeRequest enum (ListProviders, Children, Read, Metadata, Shutdown)
-    providers.rs      — RegistryProvider, VfsProvider, EventLogProvider, DatabaseProvider
-    hooks.rs          — ProviderHook trait, virtual_segment(), inject_hook_children(), path helpers
+  bridge/             — Threaded channel transport over capability resources, for UI clients
+    mod.rs            — BridgeResponse (Providers, Children, Content, Metadata, Actions, Stopped, Error; origin is a ResourceId)
+    client.rs         — BridgeClient: Clone+Send blocking handle; list_providers, children(_page), children_cancellable, read, metadata, actions, with_timeout, shutdown
+    server.rs         — ForensicBridge worker (owns a CapabilityRegistry, answers through ScopedCapabilityRegistry), ForensicBridgeBuilder (providers, tools, policy, access context)
+    protocol.rs       — BridgeRequest enum (ListProviders, Children, Read, Metadata, Actions, Shutdown)
   core/
+    cancel.rs         — CancellationToken (cooperative cancellation for providers, parsers, pipelines)
     path.rs           — FPath, FPathBuf: `/`-normalized, drive-aware, case-preserving evidence paths (replace std::path::Path/PathBuf in FileSystem/Registry APIs)
     locator.rs        — EvidenceLocator, LocatorSegment: structured, typed chain of hops through nested containers (no FromStr, by design)
     limits.rs         — Limits, LimitExceeded, SpillStore, MemorySpillStore: resource budgets for hostile/untrusted evidence containers
@@ -171,9 +171,10 @@ Key prelude exports:
 - `FactStore`, `InMemoryFactStore`, `ObservationOutcome`, `FactRecord`, `FactObservation` — cross-artifact corroboration: append-only observations about an `EntityId`, agreement merges provenance, disagreement is retained not overwritten
 - `ForensicDb`, `ForensicTable`, `ForensicRows`, `ForensicValue`, `ForensicRow`, `RowIterator`, `RecoverRows`, `EmptyRows` — database, including the `as_recovery()` capability probe for deleted/slack/history rows and `scan_report()` diagnostics
 - `EventLogReader`, `EventLogIterator`, `EventLogQuery`, `EventRecord`, `EventLevel` — event logs
-- `BridgeClient`, `ForensicBridge`, `ForensicBridgeBuilder` — bridge server/client
-- `ForensicProvider`, `BridgeValue`, `BridgeResponse`, `CancellationToken`, `DataOrigin`, `NodeEntry`, `NodeType` — bridge types
-- `ProviderHook` — bridge postprocessing hook trait
+- `BridgeClient`, `ForensicBridge`, `ForensicBridgeBuilder`, `BridgeResponse` — threaded bridge over capability resources
+- `CancellationToken` — cooperative cancellation (`src/core/cancel.rs`)
+- `RegistryProvider`, `VfsProvider`, `EventLogProvider`, `DatabaseProvider` — built-in `ResourceProvider`s
+- `ProviderHook`, `HookedProvider`, `VirtualEntry` — hooks injecting parsed virtual children into any `ResourceProvider`
 - `Artifact` — artifact type categorization
 - `compact_str::CompactString` — inline-SSO string, re-exported; use `CompactString::const_new(...)` for `'static` literals to keep them allocation-free
 - `Filetime`, `ForensicTimestamp`, `Timestamp128`, `TimestampPrecision`, `TimestampSource`, `TimestampFlags`, `WinFiletime`, `UnixTimestamp`, `filetime_to_unix_timestamp` — time types (`src/utils/time.rs` and `src/utils/time/timestamp128.rs`; see ForensicTimestamp section below)

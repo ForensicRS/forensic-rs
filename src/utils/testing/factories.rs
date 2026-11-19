@@ -54,11 +54,19 @@ impl FormatFactory for TestingFormatFactory {
         self.mounted.kind()
     }
 
-    fn probe(&self, _file: &mut dyn VirtualFile, _ctx: &MountContext<'_>) -> ForensicResult<ProbeScore> {
+    fn probe(
+        &self,
+        _file: &mut dyn VirtualFile,
+        _ctx: &MountContext<'_>,
+    ) -> ForensicResult<ProbeScore> {
         Ok(ProbeScore::Strong)
     }
 
-    fn mount(&self, _file: Box<dyn VirtualFile>, _ctx: &MountContext<'_>) -> ForensicResult<Mounted> {
+    fn mount(
+        &self,
+        _file: Box<dyn VirtualFile>,
+        _ctx: &MountContext<'_>,
+    ) -> ForensicResult<Mounted> {
         Ok(self.mounted.clone())
     }
 }
@@ -101,7 +109,7 @@ mod tests {
         locator: &'a EvidenceLocator,
         limits: &'a crate::core::limits::Limits,
         spill: &'a MemorySpillStore,
-        cancel: &'a crate::bridge::CancellationToken,
+        cancel: &'a crate::core::cancel::CancellationToken,
     ) -> MountContext<'a> {
         MountContext::new(fs, locator, limits, 0, spill, None, cancel)
     }
@@ -114,7 +122,7 @@ mod tests {
         let locator = EvidenceLocator::root();
         let limits = crate::core::limits::Limits::default();
         let spill = MemorySpillStore::new(1024);
-        let cancel = crate::bridge::CancellationToken::new();
+        let cancel = crate::core::cancel::CancellationToken::new();
         let mount_ctx = ctx(&fs, &locator, &limits, &spill, &cancel);
         let mounted = factory
             .mount(Box::new(EmptyFile(Cursor::new(Vec::new()))), &mount_ctx)
@@ -125,13 +133,14 @@ mod tests {
 
     #[test]
     fn event_log_factory_mounts_a_working_reader() {
-        let factory = TestingFormatFactory::event_log("test-events", super::super::basic_event_log());
+        let factory =
+            TestingFormatFactory::event_log("test-events", super::super::basic_event_log());
         let fs: StdArc<dyn crate::traits::vfs::FileSystem> =
             StdArc::new(super::super::InMemoryVirtualFileSystem::new());
         let locator = EvidenceLocator::root();
         let limits = crate::core::limits::Limits::default();
         let spill = MemorySpillStore::new(1024);
-        let cancel = crate::bridge::CancellationToken::new();
+        let cancel = crate::core::cancel::CancellationToken::new();
         let mount_ctx = ctx(&fs, &locator, &limits, &spill, &cancel);
         let mounted = factory
             .mount(Box::new(EmptyFile(Cursor::new(Vec::new()))), &mount_ctx)
@@ -153,7 +162,7 @@ mod tests {
         let locator = EvidenceLocator::root();
         let limits = crate::core::limits::Limits::default();
         let spill = MemorySpillStore::new(1024);
-        let cancel = crate::bridge::CancellationToken::new();
+        let cancel = crate::core::cancel::CancellationToken::new();
         let mount_ctx = ctx(&fs, &locator, &limits, &spill, &cancel);
         let mounted = factory
             .mount(Box::new(EmptyFile(Cursor::new(Vec::new()))), &mount_ctx)
@@ -170,9 +179,12 @@ mod tests {
         let locator = EvidenceLocator::root();
         let limits = crate::core::limits::Limits::default();
         let spill = MemorySpillStore::new(1024);
-        let cancel = crate::bridge::CancellationToken::new();
+        let cancel = crate::core::cancel::CancellationToken::new();
         let mount_ctx = ctx(&fs, &locator, &limits, &spill, &cancel);
         let mut file = EmptyFile(Cursor::new(b"anything at all".to_vec()));
-        assert_eq!(factory.probe(&mut file, &mount_ctx).unwrap(), ProbeScore::Strong);
+        assert_eq!(
+            factory.probe(&mut file, &mount_ctx).unwrap(),
+            ProbeScore::Strong
+        );
     }
 }

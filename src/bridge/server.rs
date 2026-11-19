@@ -1,171 +1,121 @@
-use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::thread;
 
-use crate::field::Text;
+use crate::capabilities::{
+    AccessContext, AccessPolicy, AllowAllPolicy, CapabilityError, CapabilityErrorKind,
+    CapabilityRegistry, CapabilityResult, ForensicTool, ResourceId, ResourceProvider,
+    ScopedCapabilityRegistry,
+};
 
+use super::BridgeResponse;
 use super::client::BridgeClient;
 use super::protocol::BridgeRequest;
-use super::{BridgeResponse, DataOrigin, ForensicProvider};
 
 // ============================================================================
 // ForensicBridge
 // ============================================================================
 
-type RequestChannel = (BridgeRequest, SyncSender<BridgeResponse>);
+pub(crate) type RequestChannel = (BridgeRequest, SyncSender<BridgeResponse>);
 
 /// A multi-provider forensic data bridge.
 ///
-/// Runs a dedicated worker thread that owns all registered `ForensicProvider`s.
-/// Callers interact through a `BridgeClient` handle which can be cloned freely
-/// across threads.
+/// Runs a dedicated worker thread that owns a [`CapabilityRegistry`] and
+/// answers every request through the registry scoped to the bridge's
+/// [`AccessContext`]. Callers interact through a [`BridgeClient`] handle which
+/// can be cloned freely across threads.
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```rust
+/// use std::sync::Arc;
 /// use forensic_rs::bridge::server::ForensicBridgeBuilder;
-/// use forensic_rs::bridge::providers::RegistryProvider;
+/// use forensic_rs::capabilities::RegistryProvider;
+/// use forensic_rs::utils::testing::TestingRegistry;
 ///
 /// let client = ForensicBridgeBuilder::new()
-///     .add_provider(RegistryProvider::new(my_registry))
-///     .spawn();
+///     .add_provider(RegistryProvider::new(Arc::new(TestingRegistry::new())))
+///     .spawn()
+///     .unwrap();
 ///
 /// let providers = client.list_providers().unwrap();
-/// let children = client.children("Registry", "").unwrap();
+/// assert_eq!(providers[0].id, "registry");
+/// let hives = client.children("registry", "").unwrap();
+/// assert_eq!(hives.entries[0].name, "HKEY_LOCAL_MACHINE");
+/// client.shutdown().unwrap();
 /// ```
 pub struct ForensicBridge {
-    providers: Vec<Box<dyn ForensicProvider>>,
+    registry: CapabilityRegistry,
+    context: AccessContext,
     rx: Receiver<RequestChannel>,
 }
 
 impl ForensicBridge {
     fn run(self) {
-        // Build a fast name→index lookup
-        let mut name_map: HashMap<String, usize> = HashMap::new();
-        for (i, p) in self.providers.iter().enumerate() {
-            name_map.insert(p.name().to_string(), i);
-        }
-
-        loop {
-            let (req, resp_tx) = match self.rx.recv() {
-                Ok(pair) => pair,
-                Err(_) => break, // All clients dropped — shut down
-            };
-
-            let response = match req {
-                BridgeRequest::Shutdown => {
-                    // Acknowledge and exit the loop
-                    let _ = resp_tx.send(BridgeResponse::Providers(vec![]));
-                    break;
-                }
-
-                BridgeRequest::ListProviders => {
-                    let names: Vec<String> = self
-                        .providers
-                        .iter()
-                        .map(|p| p.name().to_string())
-                        .collect();
-                    BridgeResponse::Providers(names)
-                }
-
-                BridgeRequest::Children {
-                    provider,
-                    path,
-                    offset,
-                    limit,
-                    cancel,
-                } => match name_map.get(&provider) {
-                    None => BridgeResponse::Error {
-                        message: format!("provider '{}' not found", provider),
-                    },
-                    Some(&idx) => match self.providers[idx].children(&path, offset, limit, &cancel)
-                    {
-                        Ok((entries, total)) => BridgeResponse::Children {
-                            origin: DataOrigin {
-                                provider: Text::Owned(provider),
-                                path: Text::Owned(path),
-                            },
-                            entries,
-                            total,
-                            offset,
-                        },
-                        Err(e) => BridgeResponse::Error {
-                            message: e.to_string(),
-                        },
-                    },
-                },
-
-                BridgeRequest::Read {
-                    provider,
-                    path,
-                    cancel,
-                } => match name_map.get(&provider) {
-                    None => BridgeResponse::Error {
-                        message: format!("provider '{}' not found", provider),
-                    },
-                    Some(&idx) => match self.providers[idx].read(&path, &cancel) {
-                        Ok(value) => BridgeResponse::Value {
-                            origin: DataOrigin {
-                                provider: Text::Owned(provider),
-                                path: Text::Owned(path),
-                            },
-                            value,
-                        },
-                        Err(e) => BridgeResponse::Error {
-                            message: e.to_string(),
-                        },
-                    },
-                },
-
-                BridgeRequest::Metadata {
-                    provider,
-                    path,
-                    cancel,
-                } => match name_map.get(&provider) {
-                    None => BridgeResponse::Error {
-                        message: format!("provider '{}' not found", provider),
-                    },
-                    Some(&idx) => match self.providers[idx].metadata(&path, &cancel) {
-                        Ok(metadata) => BridgeResponse::Metadata {
-                            origin: DataOrigin {
-                                provider: Text::Owned(provider),
-                                path: Text::Owned(path),
-                            },
-                            metadata,
-                        },
-                        Err(e) => BridgeResponse::Error {
-                            message: e.to_string(),
-                        },
-                    },
-                },
-
-                BridgeRequest::Actions {
-                    provider,
-                    path,
-                    cancel,
-                } => match name_map.get(&provider) {
-                    None => BridgeResponse::Error {
-                        message: format!("provider '{}' not found", provider),
-                    },
-                    Some(&idx) => match self.providers[idx].actions(&path, &cancel) {
-                        Ok(actions) => BridgeResponse::Actions {
-                            origin: DataOrigin {
-                                provider: Text::Owned(provider),
-                                path: Text::Owned(path),
-                            },
-                            actions,
-                        },
-                        Err(e) => BridgeResponse::Error {
-                            message: e.to_string(),
-                        },
-                    },
-                },
-            };
-
-            // Best-effort send — client may have timed out
-            let _ = resp_tx.send(response);
+        let scoped = self.registry.scope(self.context.clone());
+        // Ends when every client handle is dropped, or on `Shutdown`.
+        while let Ok((request, response_tx)) = self.rx.recv() {
+            let stop = matches!(request, BridgeRequest::Shutdown);
+            let response = answer(&scoped, request);
+            if response_tx.send(response).is_err() {
+                crate::trace!("[ForensicBridge] client stopped waiting for a response");
+            }
+            if stop {
+                break;
+            }
         }
     }
+}
+
+fn answer(scoped: &ScopedCapabilityRegistry<'_>, request: BridgeRequest) -> BridgeResponse {
+    let result = match request {
+        BridgeRequest::Shutdown => Ok(BridgeResponse::Stopped),
+        BridgeRequest::ListProviders => {
+            Ok(BridgeResponse::Providers(scoped.list_resource_providers()))
+        }
+        BridgeRequest::Children {
+            provider,
+            path,
+            page,
+            cancel,
+        } => scoped
+            .list_resources(&provider, &path, page, &cancel)
+            .map(|page| BridgeResponse::Children {
+                origin: ResourceId::new(provider, path),
+                page,
+            }),
+        BridgeRequest::Read {
+            provider,
+            path,
+            cancel,
+        } => {
+            let origin = ResourceId::new(provider, path);
+            scoped
+                .read_resource(&origin, &cancel)
+                .map(|content| BridgeResponse::Content { origin, content })
+        }
+        BridgeRequest::Metadata {
+            provider,
+            path,
+            cancel,
+        } => {
+            let origin = ResourceId::new(provider, path);
+            scoped
+                .resource_metadata(&origin, &cancel)
+                .map(|metadata| BridgeResponse::Metadata { origin, metadata })
+        }
+        BridgeRequest::Actions {
+            provider,
+            path,
+            cancel,
+        } => scoped
+            .list_node_actions(&provider, &path, &cancel)
+            .map(|tools| BridgeResponse::Actions {
+                origin: ResourceId::new(provider, path),
+                actions: tools.into_iter().map(|tool| tool.id).collect(),
+            }),
+    };
+    result.unwrap_or_else(BridgeResponse::Error)
 }
 
 // ============================================================================
@@ -174,16 +124,28 @@ impl ForensicBridge {
 
 /// Builder for `ForensicBridge`.
 ///
-/// Add providers then call `spawn()` to start the bridge worker and get a `BridgeClient`.
+/// Add providers (and the tools their node actions refer to), optionally set
+/// the policy and access context, then call `spawn()` to start the worker and
+/// get a `BridgeClient`.
+///
+/// Defaults: [`AllowAllPolicy`] (a trusted, local UI) and the access context
+/// `AccessContext::new("forensic-bridge", "local")`. A bridge serving anything
+/// less trusted must set a real policy and the caller's own context.
 pub struct ForensicBridgeBuilder {
-    providers: Vec<Box<dyn ForensicProvider>>,
+    policy: Arc<dyn AccessPolicy>,
+    context: AccessContext,
+    providers: Vec<Arc<dyn ResourceProvider>>,
+    tools: Vec<Arc<dyn ForensicTool>>,
     channel_capacity: usize,
 }
 
 impl Default for ForensicBridgeBuilder {
     fn default() -> Self {
         Self {
+            policy: Arc::new(AllowAllPolicy),
+            context: AccessContext::new("forensic-bridge", "local"),
             providers: Vec::new(),
+            tools: Vec::new(),
             channel_capacity: 64,
         }
     }
@@ -194,39 +156,70 @@ impl ForensicBridgeBuilder {
         Self::default()
     }
 
-    /// Register a provider with the bridge.
-    pub fn add_provider(mut self, provider: impl ForensicProvider + 'static) -> Self {
-        self.providers.push(Box::new(provider));
-        self
+    /// Register a provider. Its descriptor ID is the name clients address it by.
+    pub fn add_provider(self, provider: impl ResourceProvider + 'static) -> Self {
+        self.add_shared_provider(Arc::new(provider))
     }
 
-    /// Register a boxed provider.
-    pub fn add_boxed_provider(mut self, provider: Box<dyn ForensicProvider>) -> Self {
+    /// Register a provider that is shared with something else (an MCP
+    /// server's registry, another bridge).
+    pub fn add_shared_provider(mut self, provider: Arc<dyn ResourceProvider>) -> Self {
         self.providers.push(provider);
         self
     }
 
-    /// Set the request channel capacity (default: 64).
+    /// Register a tool, so node actions naming it are reported.
+    pub fn add_tool(mut self, tool: Arc<dyn ForensicTool>) -> Self {
+        self.tools.push(tool);
+        self
+    }
+
+    /// Set the access policy every request is checked against.
+    pub fn with_policy(mut self, policy: Arc<dyn AccessPolicy>) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Set the trusted access context the bridge acts as.
+    pub fn with_access_context(mut self, context: AccessContext) -> Self {
+        self.context = context;
+        self
+    }
+
+    /// Set how many requests may queue before a client blocks (default: 64).
     pub fn channel_capacity(mut self, cap: usize) -> Self {
         self.channel_capacity = cap;
         self
     }
 
     /// Spawn the bridge worker thread and return a `BridgeClient`.
-    pub fn spawn(self) -> BridgeClient {
-        let (tx, rx) = std::sync::mpsc::channel::<RequestChannel>();
-
+    ///
+    /// Fails with `Conflict` when two providers or two tools share an ID, and
+    /// with `Unavailable` when the worker thread cannot be started.
+    pub fn spawn(self) -> CapabilityResult<BridgeClient> {
+        let mut registry = CapabilityRegistry::new(self.policy);
+        for provider in self.providers {
+            registry.register_resource_provider(provider)?;
+        }
+        for tool in self.tools {
+            registry.register_tool(tool)?;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel::<RequestChannel>(self.channel_capacity);
         let bridge = ForensicBridge {
-            providers: self.providers,
+            registry,
+            context: self.context,
             rx,
         };
-
         thread::Builder::new()
             .name("forensic-bridge".to_string())
             .spawn(move || bridge.run())
-            .expect("failed to spawn forensic bridge worker thread");
-
-        BridgeClient::new(tx)
+            .map_err(|error| {
+                CapabilityError::new(
+                    CapabilityErrorKind::Unavailable,
+                    format!("failed to spawn the forensic bridge worker: {error}"),
+                )
+            })?;
+        Ok(BridgeClient::new(tx))
     }
 }
 
@@ -237,30 +230,39 @@ impl ForensicBridgeBuilder {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-
-    use crate::bridge::{BridgeValue, CancellationToken, NodeEntry, NodeType};
-    use crate::err::ForensicResult;
-    use crate::field::Text;
+    use std::time::Duration;
 
     use super::*;
+    use crate::capabilities::{
+        AccessDecision, AccessRequest, CapabilityValue, DenyAllPolicy, InvocationContext, Page,
+        PageRequest, ResourceContent, ResourceEntry, ResourceKind, ResourceMetadata,
+        ResourceProviderDescriptor, ToolDescriptor, ToolHints, ToolResult, ValueSchema,
+    };
+    use crate::core::cancel::CancellationToken;
 
     // Minimal in-memory provider for testing
     struct StaticProvider {
-        name: String,
-        children_map: BTreeMap<String, Vec<(String, NodeType)>>,
-        values: BTreeMap<String, BridgeValue>,
+        descriptor: ResourceProviderDescriptor,
+        children_map: BTreeMap<String, Vec<(String, ResourceKind)>>,
+        values: BTreeMap<String, CapabilityValue>,
+        actions: Vec<String>,
     }
 
     impl StaticProvider {
-        fn new(name: &str) -> Self {
+        fn new(id: &str) -> Self {
             Self {
-                name: name.to_string(),
+                descriptor: ResourceProviderDescriptor {
+                    id: id.to_string(),
+                    title: id.to_string(),
+                    description: "static test provider".to_string(),
+                },
                 children_map: BTreeMap::new(),
                 values: BTreeMap::new(),
+                actions: Vec::new(),
             }
         }
 
-        fn with_children(mut self, path: &str, entries: Vec<(&str, NodeType)>) -> Self {
+        fn with_children(mut self, path: &str, entries: Vec<(&str, ResourceKind)>) -> Self {
             self.children_map.insert(
                 path.to_string(),
                 entries
@@ -271,106 +273,298 @@ mod tests {
             self
         }
 
-        fn with_value(mut self, path: &str, value: BridgeValue) -> Self {
+        fn with_value(mut self, path: &str, value: CapabilityValue) -> Self {
             self.values.insert(path.to_string(), value);
+            self
+        }
+
+        fn with_action(mut self, id: &str) -> Self {
+            self.actions.push(id.to_string());
             self
         }
     }
 
-    impl ForensicProvider for StaticProvider {
-        fn name(&self) -> &str {
-            &self.name
+    impl ResourceProvider for StaticProvider {
+        fn descriptor(&self) -> &ResourceProviderDescriptor {
+            &self.descriptor
         }
 
         fn children(
             &self,
             path: &str,
-            offset: u64,
-            limit: u64,
             _cancel: &CancellationToken,
-        ) -> ForensicResult<(Vec<NodeEntry>, u64)> {
-            let all = self
+        ) -> CapabilityResult<Vec<ResourceEntry>> {
+            Ok(self
                 .children_map
                 .get(path)
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
-            let total = all.len() as u64;
-            let entries: Vec<NodeEntry> = all
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
                 .iter()
-                .skip(offset as usize)
-                .take(limit as usize)
-                .map(|(n, t)| NodeEntry {
-                    name: Text::Owned(n.clone()),
-                    node_type: *t,
+                .map(|(name, kind)| ResourceEntry {
+                    id: ResourceId::new(self.descriptor.id.clone(), name.clone()),
+                    name: name.clone(),
+                    kind: *kind,
                     description: None,
                 })
-                .collect();
-            Ok((entries, total))
+                .collect())
         }
 
-        fn read(&self, path: &str, _cancel: &CancellationToken) -> ForensicResult<BridgeValue> {
-            self.values.get(path).cloned().ok_or_else(|| {
-                crate::err::ForensicError::other("StaticProvider", format!("not found: {}", path))
-            })
+        fn read(
+            &self,
+            path: &str,
+            _cancel: &CancellationToken,
+        ) -> CapabilityResult<ResourceContent> {
+            self.values
+                .get(path)
+                .cloned()
+                .map(|value| ResourceContent::Structured {
+                    value,
+                    media_type: None,
+                })
+                .ok_or_else(CapabilityError::not_found)
         }
 
         fn metadata(
             &self,
             _path: &str,
             _cancel: &CancellationToken,
-        ) -> ForensicResult<BTreeMap<Text, BridgeValue>> {
-            Ok(BTreeMap::new())
+        ) -> CapabilityResult<ResourceMetadata> {
+            Ok(ResourceMetadata {
+                size: Some(7),
+                ..ResourceMetadata::default()
+            })
         }
+
+        fn actions(
+            &self,
+            _path: &str,
+            _cancel: &CancellationToken,
+        ) -> CapabilityResult<Vec<String>> {
+            Ok(self.actions.clone())
+        }
+    }
+
+    struct NoopTool(ToolDescriptor);
+
+    impl ForensicTool for NoopTool {
+        fn descriptor(&self) -> &ToolDescriptor {
+            &self.0
+        }
+
+        fn invoke(
+            &self,
+            _input: CapabilityValue,
+            _context: &InvocationContext,
+        ) -> CapabilityResult<ToolResult> {
+            Ok(ToolResult::structured(CapabilityValue::Null))
+        }
+    }
+
+    fn tool(id: &str) -> Arc<dyn ForensicTool> {
+        Arc::new(NoopTool(ToolDescriptor {
+            id: id.to_string(),
+            title: id.to_string(),
+            description: "noop".to_string(),
+            input_schema: ValueSchema::Any,
+            output_schema: None,
+            hints: ToolHints::default(),
+        }))
     }
 
     #[test]
     fn bridge_list_providers() {
         let client = ForensicBridgeBuilder::new()
-            .add_provider(StaticProvider::new("Alpha"))
-            .add_provider(StaticProvider::new("Beta"))
-            .spawn();
+            .add_provider(StaticProvider::new("alpha"))
+            .add_provider(StaticProvider::new("beta"))
+            .spawn()
+            .unwrap();
 
         let providers = client.list_providers().unwrap();
-        assert_eq!(providers, vec!["Alpha", "Beta"]);
+        let ids: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["alpha", "beta"]);
         client.shutdown().unwrap();
     }
 
     #[test]
     fn bridge_children_and_read() {
-        let provider = StaticProvider::new("Test")
-            .with_children("", vec![("root_key", NodeType::Container)])
-            .with_value("root_key/value", BridgeValue::U64(99));
+        let provider = StaticProvider::new("test")
+            .with_children(
+                "",
+                vec![
+                    ("root_key", ResourceKind::Container),
+                    ("root_value", ResourceKind::Leaf),
+                ],
+            )
+            .with_value("root_key/value", CapabilityValue::U64(99));
 
-        let client = ForensicBridgeBuilder::new().add_provider(provider).spawn();
+        let client = ForensicBridgeBuilder::new()
+            .add_provider(provider)
+            .spawn()
+            .unwrap();
 
-        let resp = client.children("Test", "").unwrap();
-        match resp {
-            BridgeResponse::Children { entries, total, .. } => {
-                assert_eq!(total, 1);
-                assert_eq!(entries[0].name.as_ref(), "root_key");
+        let page = client.children("test", "").unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(page.entries[0].name, "root_key");
+
+        let second = client.children_page("test", "", 1, 1).unwrap();
+        assert_eq!(second.total, 2);
+        assert_eq!(second.entries[0].name, "root_value");
+        assert_eq!(second.next_offset, None);
+
+        let content = client.read("test", "root_key/value").unwrap();
+        assert_eq!(
+            content,
+            ResourceContent::Structured {
+                value: CapabilityValue::U64(99),
+                media_type: None,
             }
-            _ => panic!("unexpected response"),
-        }
+        );
+        assert_eq!(client.metadata("test", "root_key").unwrap().size, Some(7));
 
-        let resp = client.read("Test", "root_key/value").unwrap();
-        match resp {
-            BridgeResponse::Value { value, .. } => {
-                assert!(matches!(value, BridgeValue::U64(99)));
+        match client
+            .request(BridgeRequest::Read {
+                provider: "test".to_string(),
+                path: "root_key/value".to_string(),
+                cancel: CancellationToken::new(),
+            })
+            .unwrap()
+        {
+            BridgeResponse::Content { origin, .. } => {
+                assert_eq!(origin, ResourceId::new("test", "root_key/value"))
             }
-            _ => panic!("unexpected response"),
+            other => panic!("unexpected response: {other:?}"),
         }
 
         client.shutdown().unwrap();
     }
 
     #[test]
-    fn bridge_unknown_provider_returns_error() {
+    fn bridge_unknown_provider_returns_not_found() {
         let client = ForensicBridgeBuilder::new()
-            .add_provider(StaticProvider::new("Registry"))
-            .spawn();
+            .add_provider(StaticProvider::new("registry"))
+            .spawn()
+            .unwrap();
 
-        let resp = client.children("NoSuchProvider", "").unwrap();
-        assert!(matches!(resp, BridgeResponse::Error { .. }));
+        let error = client.children("no-such-provider", "").unwrap_err();
+        assert_eq!(error, CapabilityError::not_found());
+        client.shutdown().unwrap();
+    }
+
+    #[test]
+    fn bridge_answers_through_the_access_policy() {
+        struct HidePrivate;
+        impl AccessPolicy for HidePrivate {
+            fn evaluate(
+                &self,
+                _context: &AccessContext,
+                request: &AccessRequest<'_>,
+            ) -> AccessDecision {
+                match (request.kind, request.target) {
+                    (_, Some(target)) if target.starts_with("private") => AccessDecision::Deny,
+                    _ => AccessDecision::Allow,
+                }
+            }
+        }
+        let provider = StaticProvider::new("test")
+            .with_children(
+                "",
+                vec![
+                    ("private", ResourceKind::Leaf),
+                    ("public", ResourceKind::Leaf),
+                ],
+            )
+            .with_value("private", CapabilityValue::U64(1));
+        let client = ForensicBridgeBuilder::new()
+            .with_policy(Arc::new(HidePrivate))
+            .add_provider(provider)
+            .spawn()
+            .unwrap();
+
+        let page = client.children("test", "").unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.entries[0].name, "public");
+        assert_eq!(
+            client.read("test", "private").unwrap_err(),
+            CapabilityError::not_found()
+        );
+        client.shutdown().unwrap();
+
+        let denied = ForensicBridgeBuilder::new()
+            .with_policy(Arc::new(DenyAllPolicy))
+            .add_provider(StaticProvider::new("test"))
+            .spawn()
+            .unwrap();
+        assert!(denied.list_providers().unwrap().is_empty());
+        denied.shutdown().unwrap();
+    }
+
+    #[test]
+    fn bridge_actions_report_only_registered_tools() {
+        let provider = StaticProvider::new("test")
+            .with_action("known.tool")
+            .with_action("unregistered.tool");
+        let client = ForensicBridgeBuilder::new()
+            .add_provider(provider)
+            .add_tool(tool("known.tool"))
+            .spawn()
+            .unwrap();
+        assert_eq!(
+            client.actions("test", "node").unwrap(),
+            vec!["known.tool".to_string()]
+        );
+        client.shutdown().unwrap();
+    }
+
+    #[test]
+    fn bridge_rejects_duplicate_provider_ids() {
+        let error = ForensicBridgeBuilder::new()
+            .add_provider(StaticProvider::new("same"))
+            .add_provider(StaticProvider::new("same"))
+            .spawn()
+            .err()
+            .unwrap();
+        assert_eq!(error.kind, CapabilityErrorKind::Conflict);
+    }
+
+    #[test]
+    fn cancelled_children_request_reports_cancelled() {
+        let client = ForensicBridgeBuilder::new()
+            .add_provider(StaticProvider::new("test"))
+            .spawn()
+            .unwrap();
+        let (cancel, receiver) = client.children_cancellable("test", "", 0, 10).unwrap();
+        cancel.cancel();
+        // The worker may already have answered before the cancel landed.
+        match receiver.recv_timeout(Duration::from_secs(5)).unwrap() {
+            BridgeResponse::Error(error) => assert_eq!(error.kind, CapabilityErrorKind::Cancelled),
+            BridgeResponse::Children { page, .. } => {
+                assert_eq!(page, Page::from_vec(Vec::new(), PageRequest::new(0, 10)))
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+        client.shutdown().unwrap();
+        // A stopped worker refuses further requests.
+        let start = std::time::Instant::now();
+        loop {
+            match client.list_providers() {
+                Err(error) => {
+                    assert_eq!(error.kind, CapabilityErrorKind::Unavailable);
+                    break;
+                }
+                Ok(_) if start.elapsed() < Duration::from_secs(5) => std::thread::yield_now(),
+                Ok(_) => panic!("bridge still answering after shutdown"),
+            }
+        }
+    }
+
+    #[test]
+    fn client_timeout_applies_to_convenience_calls() {
+        let client = ForensicBridgeBuilder::new()
+            .add_provider(StaticProvider::new("test"))
+            .spawn()
+            .unwrap()
+            .with_timeout(Duration::from_secs(5));
+        assert_eq!(client.list_providers().unwrap().len(), 1);
         client.shutdown().unwrap();
     }
 }

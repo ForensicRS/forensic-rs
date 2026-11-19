@@ -104,33 +104,28 @@ pub mod prelude {
     pub use crate::traits::events::{
         EventLevel, EventLogIterator, EventLogQuery, EventLogReader, EventRecord,
     };
-    // Bridge
+    // Bridge (threaded transport over capability resources)
+    pub use crate::bridge::BridgeResponse;
     pub use crate::bridge::client::BridgeClient;
-    pub use crate::bridge::hooks::ProviderHook;
-    pub use crate::bridge::providers::{
-        DatabaseProvider, EventLogProvider, RegistryProvider, VfsProvider,
-    };
     pub use crate::bridge::server::{ForensicBridge, ForensicBridgeBuilder};
-    pub use crate::bridge::{
-        BridgeResponse, BridgeValue, CancellationToken, DataOrigin, ForensicProvider, NodeEntry,
-        NodeType,
-    };
     pub use crate::capabilities::{
         AccessAuditEvent, AccessAuditSink, AccessContext, AccessDecision, AccessKind, AccessPolicy,
         AccessRequest, AccessRequirements, AllowAllPolicy, AuditedAccessPolicy,
         AuthorizedEventLogReader, AuthorizedForensicDb, AuthorizedPipelineContext,
         AuthorizedRegistryReader, AuthorizedSourceFactory, AuthorizedVirtualFileSystem,
-        BridgeResourceProvider, CapabilityError, CapabilityErrorKind, CapabilityRegistry,
-        CapabilityResult, CapabilityValue, DenyAllPolicy, ForensicTool, InvocationContext,
-        NoopProgressReporter, ObjectSchema, Page, PageRequest, PipelineSourceKind,
-        PipelineTaskFactory, PipelineTaskTool, ProgressReporter, ProgressUpdate, ResourceContent,
-        ResourceEntry, ResourceId, ResourceKind, ResourceMetadata, ResourceProvider,
-        ResourceProviderDescriptor, ScopedCapabilityRegistry, ToolContent, ToolDescriptor,
-        ToolHints, ToolResult, ValueSchema, ValueType,
+        CapabilityError, CapabilityErrorKind, CapabilityRegistry, CapabilityResult,
+        CapabilityValue, DatabaseProvider, DenyAllPolicy, EventLogProvider, ForensicTool,
+        HookedProvider, InvocationContext, NoopProgressReporter, ObjectSchema, Page, PageRequest,
+        PipelineSourceKind, PipelineTaskFactory, PipelineTaskTool, ProgressReporter,
+        ProgressUpdate, ProviderHook, RegistryProvider, ResourceContent, ResourceEntry, ResourceId,
+        ResourceKind, ResourceMetadata, ResourceProvider, ResourceProviderDescriptor,
+        ScopedCapabilityRegistry, ToolContent, ToolDescriptor, ToolHints, ToolResult, ValueSchema,
+        ValueType, VfsProvider, VirtualEntry,
     };
     pub use crate::collection::{
         CollectionError, CollectionManifest, StaticCollectionManifest, ToolIdentity,
     };
+    pub use crate::core::cancel::CancellationToken;
     pub use crate::coverage::{CoverageGap, CoverageGapReason, CoverageReport};
     pub use crate::entity::{EntityId, EntityKind};
     pub use crate::evidence::{EvidenceItem, EvidenceItemId, EvidenceSet};

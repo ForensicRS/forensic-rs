@@ -205,7 +205,7 @@ impl MountResolver {
         locator: &EvidenceLocator,
         file: &mut dyn VirtualFile,
         want: Option<MountKind>,
-        cancellation: &crate::bridge::CancellationToken,
+        cancellation: &crate::core::cancel::CancellationToken,
     ) -> ForensicResult<bool> {
         let ctx = MountContext::new(
             fs,
@@ -246,7 +246,7 @@ impl MountResolver {
         locator: &EvidenceLocator,
         file: Box<dyn VirtualFile>,
         want: Option<MountKind>,
-        cancellation: &crate::bridge::CancellationToken,
+        cancellation: &crate::core::cancel::CancellationToken,
     ) -> ForensicResult<Mounted> {
         if let Some(cached) = self
             .resident
@@ -432,7 +432,7 @@ impl MountResolver {
         mut file: Box<dyn VirtualFile>,
         size: u64,
         digest: &mut dyn Digest,
-        cancellation: &crate::bridge::CancellationToken,
+        cancellation: &crate::core::cancel::CancellationToken,
     ) -> ForensicResult<Box<dyn VirtualFile>> {
         let io = |e: std::io::Error| ForensicError::other("MountResolver", e.to_string());
         if file.seek(SeekFrom::Start(0)).is_err() {
@@ -535,7 +535,7 @@ impl MountResolverBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::CancellationToken;
+    use crate::core::cancel::CancellationToken;
     use crate::core::locator::LocatorSegment;
     use crate::core::path::FPathBuf;
     use crate::err::ForensicResult as Result_;

@@ -62,7 +62,7 @@ ForensicRS includes providers for all major artifact domains:
 
 ```rust
 use std::sync::Arc;
-use forensic_rs::bridge::providers::{RegistryProvider, VfsProvider};
+use forensic_rs::capabilities::providers::{RegistryProvider, VfsProvider};
 
 // `my_registry: Arc<dyn Registry>` and `my_vfs: Arc<dyn FileSystem>` - the
 // same shared handles you would hand to `TriageSources::new`.
@@ -83,7 +83,7 @@ Here's how to implement `VfsProvider` for exposing filesystem access:
 
 use std::sync::Arc;
 use forensic_rs::prelude::*;
-use forensic_rs::bridge::providers::VfsProvider;
+use forensic_rs::capabilities::providers::VfsProvider;
 
 pub struct MyVfsProvider {
     inner: VfsProvider,
@@ -156,7 +156,7 @@ fn decode_path(encoded: &str) -> String {
 
 use std::sync::Arc;
 use forensic_rs::prelude::*;
-use forensic_rs::bridge::providers::RegistryProvider;
+use forensic_rs::capabilities::providers::RegistryProvider;
 
 /// Sets up registry resources for a forensic case
 fn setup_registry_resources(
@@ -230,11 +230,12 @@ the existing `invoke_tool()`. A tool meant to be used this way should accept a r
 locator (e.g. a `provider`/`path` pair) as part of its `input_schema`, since forensic-rs
 stays protocol-neutral and does not auto-inject the path into tool input.
 
-For `RegistryProvider`/`VfsProvider`, a node's actions come from `ProviderHook::action_ids()`
+For a provider wrapped in `HookedProvider` (any provider: `RegistryProvider`, `VfsProvider`,
+your own), a node's actions are the inner provider's own plus `ProviderHook::action_ids()`
 (for a real node) and `ProviderHook::virtual_action_ids()` (for a node nested inside a hook's
 own virtual namespace) — the same hooks already used to inject virtual children, gated by the
-same `matches_path`/`matches_value` check. A parser or analyzer author registers a hook once
-via `add_hook()` and both virtual data *and* applicable commands follow.
+same `matches_path`/`matches_value` check. A parser or analyzer author attaches a hook once
+via `HookedProvider::with_hook()` and both virtual data *and* applicable commands follow.
 
 No MCP method exists for "list actions on a resource" — this stays a Rust-API-level
 capability. A server author wires `list_node_actions` into whatever discovery convention
