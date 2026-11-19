@@ -4,7 +4,7 @@ use std::fmt;
 use crate::err::{ForensicError, ForensicResult};
 use crate::provenance::{Locus, Recovery};
 use crate::recovery::RecoveryReport;
-use crate::utils::time::{Filetime, ForensicTimestamp};
+use crate::utils::time::ForensicTimestamp;
 
 // ============================================================================
 // Column Type
@@ -310,12 +310,6 @@ impl From<Vec<u8>> for ForensicValue {
         ForensicValue::Binary(v)
     }
 }
-impl From<Filetime> for ForensicValue {
-    fn from(v: Filetime) -> Self {
-        ForensicValue::DateTime(v.into())
-    }
-}
-
 impl From<ForensicTimestamp> for ForensicValue {
     fn from(v: ForensicTimestamp) -> Self {
         ForensicValue::DateTime(v)
@@ -831,7 +825,6 @@ impl Iterator for RowIterator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::time::Filetime;
 
     // ---- Value round-trip tests ----
 
@@ -843,7 +836,7 @@ mod tests {
             ForensicValue::I64(-1_000_000_000),
             ForensicValue::U64(u64::MAX),
             ForensicValue::F64(std::f64::consts::E),
-            ForensicValue::DateTime(Filetime::new(125870776790000000).into()),
+            ForensicValue::DateTime(ForensicTimestamp::from_win_filetime(125870776790000000)),
             ForensicValue::Guid([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
             ForensicValue::Text("hello".to_string()),
             ForensicValue::Binary(vec![0xDE, 0xAD, 0xBE, 0xEF]),

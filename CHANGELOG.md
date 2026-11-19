@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The prelude no longer re-exports the capability layer, the bridge, `fact_store` or `entity` (import them from `forensic_rs::capabilities`, `::bridge`, ...): they are for tools that serve or correlate evidence, not for parsers. `prelude::windows` is `prelude::reg_windows`, so it never collides with a crate's own `windows` module.
 - **One provider model: capabilities.** `ResourceProvider` is the only provider trait; the bridge and the MCP-style `ScopedCapabilityRegistry` serve the same providers through the same access-policy checks.
   - `CancellationToken` moved to `core::cancel` (still in the prelude). `forensic_rs::bridge::CancellationToken` no longer exists.
   - `ResourceProvider` gained `children_page(path, PageRequest, cancel) -> Page<ResourceEntry>` (default: a slice of `children()`) so a provider with a huge listing can page itself, and `probe_value(path, cancel) -> CapabilityValue` (default: `read()` converted), the value hooks inspect. `Page::{from_vec, with_total}` build pages with a correct `total`/`next_offset`. `ResourceProvider` is implemented for `Box<T>` and `Arc<T>`.
@@ -87,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `utils::time::{Filetime, WinFiletime, UnixTimestamp, filetime_to_unix_timestamp, filetime_to_system_time}` and the `From<Filetime>` conversions: `ForensicTimestamp` is the one timestamp type (`ForensicTimestamp::from_win_filetime`, `to_win_filetime`).
 - `bridge::{ForensicProvider, BridgeValue, NodeEntry, NodeType, DataOrigin}`, `bridge::providers`, `bridge::hooks`, `bridge::CancellationToken` and `capabilities::BridgeResourceProvider` (`capabilities/bridge_adapter.rs`): use `ResourceProvider`, `CapabilityValue` (`From<RegValue>` moved there), `ResourceEntry`/`ResourceKind`, `ResourceId`, `capabilities::providers`, `capabilities::hooks` and `core::cancel::CancellationToken`. The concrete providers' `add_hook` is gone; wrap them in `HookedProvider`.
 - `RegValueRef`, `RegMultiSzRef`, `RegistryBuffer`, `RegValue::{serialized_size, write_into, write_into_ref}`, `RegValueType::parse_bytes`, `Registry::{values_raw_into, keys_raw_into}` and `RegKey/OwnedRegKey::{values_into, keys_into}` (no users outside core; they modelled strings as UTF-8).
 - `artifact::artifact_from_str` (use `Artifact::parse`/`Artifact::new`).

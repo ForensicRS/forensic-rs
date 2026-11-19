@@ -57,7 +57,7 @@ impl ArtifactParserFactory for AutorunParser {
             host: ctx.host().to_string(),
             api: "RegistryReader".to_string(),
         });
-        let users = windows::users(registry.as_ref())?;
+        let users = reg_windows::users(registry.as_ref())?;
         let mut records = Vec::new();
 
         for user in &users {

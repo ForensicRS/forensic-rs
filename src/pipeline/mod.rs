@@ -665,14 +665,16 @@ mod tests {
         data1.add_field(
             "@timestamp",
             Field::Date(
-                crate::utils::time::Filetime::with_ymd_and_hms(2024, 6, 15, 10, 30, 0, 0).into(),
+                crate::utils::time::ForensicTimestamp::with_ymd_and_hms(2024, 6, 15, 10, 30, 0, 0)
+                    .expect("valid date"),
             ),
         );
         let mut data2 = ForensicData::new("host1", Artifact::UNKNOWN, test_provenance_id());
         data2.add_field(
             "@timestamp",
             Field::Date(
-                crate::utils::time::Filetime::with_ymd_and_hms(2024, 6, 15, 8, 0, 0, 0).into(),
+                crate::utils::time::ForensicTimestamp::with_ymd_and_hms(2024, 6, 15, 8, 0, 0, 0)
+                    .expect("valid date"),
             ),
         );
 

@@ -89,7 +89,10 @@ impl ArtifactParserFactory for MockMftParser {
                 d.insert(Text::Borrowed("file.inode"), Field::U64(inode));
                 d.insert(
                     Text::Borrowed(TIMESTAMP),
-                    Field::Date(Filetime::with_ymd_and_hms(2024, 6, 15, 10, 0, 0, 0).into()),
+                    Field::Date(
+                        ForensicTimestamp::with_ymd_and_hms(2024, 6, 15, 10, 0, 0, 0)
+                            .expect("valid date"),
+                    ),
                 );
                 Ok(d)
             })
@@ -145,7 +148,10 @@ impl ArtifactParserFactory for MockEvtxParser {
                 );
                 d.insert(
                     Text::Borrowed(TIMESTAMP),
-                    Field::Date(Filetime::with_ymd_and_hms(2024, 6, 15, 10, 0, 0, 0).into()),
+                    Field::Date(
+                        ForensicTimestamp::with_ymd_and_hms(2024, 6, 15, 10, 0, 0, 0)
+                            .expect("valid date"),
+                    ),
                 );
                 Ok(d)
             })
@@ -219,7 +225,10 @@ impl ArtifactParserFactory for MockAutorunParser {
                 );
                 d.insert(
                     Text::Borrowed(TIMESTAMP),
-                    Field::Date(Filetime::with_ymd_and_hms(2024, 6, 15, 10, 0, 0, 0).into()),
+                    Field::Date(
+                        ForensicTimestamp::with_ymd_and_hms(2024, 6, 15, 10, 0, 0, 0)
+                            .expect("valid date"),
+                    ),
                 );
                 Ok(d)
             })

@@ -498,7 +498,7 @@ mod tests {
     use super::*;
     use crate::{
         artifact::Artifact, data::ForensicData, pipeline::finding::FindingCategory,
-        utils::testing::test_provenance_id, utils::time::Filetime,
+        utils::testing::test_provenance_id, utils::time::ForensicTimestamp,
     };
 
     #[test]
@@ -508,13 +508,17 @@ mod tests {
         let mut data_late = ForensicData::new("h", Artifact::UNKNOWN, test_provenance_id());
         data_late.add_field(
             "@timestamp",
-            Field::Date(Filetime::with_ymd_and_hms(2024, 6, 15, 14, 0, 0, 0).into()),
+            Field::Date(
+                ForensicTimestamp::with_ymd_and_hms(2024, 6, 15, 14, 0, 0, 0).expect("valid date"),
+            ),
         );
 
         let mut data_early = ForensicData::new("h", Artifact::UNKNOWN, test_provenance_id());
         data_early.add_field(
             "@timestamp",
-            Field::Date(Filetime::with_ymd_and_hms(2024, 6, 15, 8, 0, 0, 0).into()),
+            Field::Date(
+                ForensicTimestamp::with_ymd_and_hms(2024, 6, 15, 8, 0, 0, 0).expect("valid date"),
+            ),
         );
 
         sink.on_data(&data_late).unwrap();
@@ -568,7 +572,9 @@ mod tests {
         let mut data = ForensicData::new("h", Artifact::UNKNOWN, test_provenance_id());
         data.add_field(
             "@timestamp",
-            Field::Date(Filetime::with_ymd_and_hms(2024, 6, 15, 10, 0, 0, 0).into()),
+            Field::Date(
+                ForensicTimestamp::with_ymd_and_hms(2024, 6, 15, 10, 0, 0, 0).expect("valid date"),
+            ),
         );
         sink.on_data(&data).unwrap();
         sink.finalize().unwrap();

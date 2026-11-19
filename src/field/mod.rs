@@ -11,7 +11,7 @@ pub use ip::Ip;
 use compact_str::CompactString;
 
 use crate::err::ForensicError;
-use crate::utils::time::{Filetime, ForensicTimestamp};
+use crate::utils::time::ForensicTimestamp;
 
 fn field_cast_err(from: &'static str, to: &'static str) -> ForensicError {
     ForensicError::cast_error(
@@ -468,11 +468,6 @@ impl From<Vec<u8>> for Field {
 impl From<&[u8]> for Field {
     fn from(v: &[u8]) -> Field {
         Field::Bytes(v.to_vec())
-    }
-}
-impl From<Filetime> for Field {
-    fn from(v: Filetime) -> Field {
-        Field::Date(v.into())
     }
 }
 impl From<ForensicTimestamp> for Field {

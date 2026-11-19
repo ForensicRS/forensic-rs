@@ -8,7 +8,7 @@
 
 The framework achieves this through **trait-based polymorphism** across three artifact domains:
 - **Windows Registry** — `Registry` (core) / `RegistryExt` (ergonomic path-based layer) traits
-- **SQL Databases** — `SqlStatement` / `SqlDb` / `ForensicDb` traits
+- **Databases** — `ForensicDb` / `ForensicRows` / `ForensicValue`
 - **Virtual Filesystems** — `FileSystem` (core) / `FileSystemExt` (ergonomic layer) / `VirtualFile` traits
 
 Both the Registry and Filesystem domains follow the same four-layer pattern:
@@ -33,10 +33,9 @@ src/
     forensic.rs       — ArtifactParserFactory, ParserDescriptor, ParserRun, ParserOutput, OutputFlow, ArtifactStream, PushDriver, IntoTimeline, IntoActivity, Requirement, Resolution, UnavailableReason, SchemaFingerprint, TargetSpec, KeySpec, ChannelSpec, ArtifactRef
     format.rs         — FormatFactory, Mounted, MountKind, ProbeScore, MountContext, StructuredObject, FileSet/FileSetMember/FileSetRole (unified sniff-and-mount contract, replacing the old vfs.rs FileSystemFactory and traits/factories.rs)
     digest.rs         — Digest, DigestAlgorithm, ContentAddress (content-hashing contract, no hashing dependency taken)
-    sql.rs            — SqlStatement, SqlDb, ColumnValue
     db.rs             — ForensicDb, ForensicRows, ForensicValue, ForensicRow, RowIterator, RecoverRows, EmptyRows (ForensicDb::as_recovery() capability probe; allocated()/recovery()/locus()/scan_report() on a row cursor)
     events.rs         — EventLogReader, EventLogIterator, EventLogQuery, EventRecord, EventLevel
-    registry/         — mod.rs: RegValue (13 variants), RegValueRef, RegistryBuffer; raw.rs: Registry, RegistryExt (incl. expand_key_pattern()), RegKey, RawKey, PredefinedHive; windows.rs: system_root(), users(), build(), program_files(), program_files_x86(), program_data(), all_users_profile() free functions
+    registry/         — mod.rs: RegValue (13 variants), RegValueType; string.rs: RegString, RegMultiString, RegEncoding (names and strings as stored, plus their decoded text); raw.rs: Registry, RegistryExt (incl. expand_key_pattern()), RegKey, RawKey, PredefinedHive; windows.rs: system_root(), users(), build(), program_files(), program_files_x86(), program_data(), all_users_profile() free functions
       extra/          — Registry helpers (e.g., get_env_vars_of_users())
   capabilities/       — MCP-facing authorization layer: gate access to sources, expose them as discoverable tools/resources
     access.rs         — AccessContext, AccessKind, AccessRequest, AccessDecision, AccessAuditEvent, AccessAuditSink, AccessPolicy, AuditedAccessPolicy, AllowAllPolicy, DenyAllPolicy
@@ -105,11 +104,11 @@ src/
     ip.rs             — Ip enum (V4/V6), IP parsing and utilities
     utils.rs          — IP parsing helpers (ipv4_from_str, is_local_ipv4, etc.)
   utils/
-    time.rs           — Filetime, WinFiletime, UnixTimestamp, filetime_to_unix_timestamp; re-exports ForensicTimestamp and friends from time/timestamp128.rs
+    time.rs           — re-exports ForensicTimestamp and friends from time/timestamp128.rs (the only timestamp type)
     time/
       timestamp128.rs — ForensicTimestamp (alias Timestamp128): 16-byte nanosecond-precision timestamp with TimestampPrecision, TimestampSource, TimestampFlags (see ForensicTimestamp section below)
     unpack.rs         — Binary unpacking helpers (u16/u32/u64_at_pos, safe variants)
-    testing/          — Test doubles implementing the crate's traits: TestingRegistry (Registry), InMemoryVirtualFileSystem (FileSystem), TestingEventLogReader, InMemoryForensicDb, TestParserFactoryBuilder (ArtifactParserFactory), TestingFormatFactory (FormatFactory), TestingProviderHook, basic_event_log(), testing_logger_dummy()
+    testing/          — Test doubles implementing the crate's traits: TestingRegistry (Registry), InMemoryVirtualFileSystem (FileSystem), TestingEventLogReader, InMemoryForensicDb, TestParserFactoryBuilder (ArtifactParserFactory), TestingFormatFactory (FormatFactory), TestingProviderHook, basic_event_log(); logging.rs: capture_logs()/LogCapture; schema.rs: assert_records_conform(), draft_field_specs(); registry_walk.rs: registry_walk()/assert_registry_walk(); conformance.rs: the FileSystem battery
     win/
       sid.rs          — to_string_sid(), SID constants (LOCAL_SYSTEM, BUILTIN_ADMINS, etc.)
       csidl.rs        — FOLDERID_* constants for 60+ Windows shell folders
@@ -119,8 +118,8 @@ src/
         xpress_huff.rs — LZ77+Huffman (Xpress Huffman) decompression
   data.rs             — ForensicData container (BTreeMap<Text, Field> + Artifact)
   err.rs              — ForensicError, ForensicResult, validation macros (uses compact_str::CompactString)
-  artifact.rs         — Artifact enum, OS-specific artifact type enums
-  context.rs          — ForensicContext: thread-local artifact/host/tenant metadata
+  artifact.rs         — Artifact (an open `::`-separated name, e.g. "Windows::Registry::ShellBags") and the well-known-name enums that convert into it (WindowsArtifacts, RegistryArtifacts, LinuxArtifacts, ...)
+  context.rs          — ForensicContext: host/tenant/artifact metadata, plain data carried by TriageContext (no thread-local copy)
   investigation.rs    — Investigation, InvestigationId, TenantId: small, opaque identity to seal provenance/coverage reporting against — not case management
   evidence.rs         — EvidenceSet, EvidenceItem, EvidenceItemId: an investigation's ordered set of evidence items, each lazily resolving into a TriageSources view
   collection.rs       — CollectionManifest, ToolIdentity, CollectionError, StaticCollectionManifest: what a collection tool (KAPE, CyLR, ...) says it did and what it failed to collect
@@ -128,8 +127,8 @@ src/
   host_profile.rs     — HostProfile: a host's identity facts (computer name, system root, OS version, users, install locations), every field Option<Tracked<T>> so an unresolved fact never defaults
   entity.rs           — EntityId, EntityKind: content-derived, stable-across-runs identity for correlation subjects (Host, User, Executable, File, Process, ...)
   fact_store.rs       — FactStore, InMemoryFactStore, ObservationOutcome, FactRecord: cross-artifact corroboration — append-only observations, agreement merges provenance, disagreement is retained not overwritten
-  logging/            — Logger, Level, channel-based log macros (error!, warn!, info!, debug!, trace!) — engineer-facing diagnostics only, not forensic alerts (see Findings vs. logs vs. errors below)
-  channel.rs          — Underlying channel for logging
+  logging/            — the `log` crate facade: error!/warn!/info!/debug!/trace!/log! and Level/LevelFilter/set_logger — process-wide; a binary installs the logger, a library never does. Engineer-facing diagnostics only, not forensic alerts (see Findings vs. logs vs. errors below)
+  core/cancel.rs      — CancellationToken (cooperative cancellation for pipelines, mounts and providers)
   dictionary.rs       — Elastic Common Schema (ECS) field name constants (~80+)
   activity.rs         — ForensicActivity: user activity event type
 ```
@@ -177,7 +176,12 @@ Key prelude exports:
 - `ProviderHook`, `HookedProvider`, `VirtualEntry` — hooks injecting parsed virtual children into any `ResourceProvider`
 - `Artifact` — artifact type categorization
 - `compact_str::CompactString` — inline-SSO string, re-exported; use `CompactString::const_new(...)` for `'static` literals to keep them allocation-free
-- `Filetime`, `ForensicTimestamp`, `Timestamp128`, `TimestampPrecision`, `TimestampSource`, `TimestampFlags`, `WinFiletime`, `UnixTimestamp`, `filetime_to_unix_timestamp` — time types (`src/utils/time.rs` and `src/utils/time/timestamp128.rs`; see ForensicTimestamp section below)
+- `ForensicTimestamp` (alias `Timestamp128`), `TimestampPrecision`, `TimestampSource`, `TimestampFlags` — the timestamp type (`src/utils/time/timestamp128.rs`; see ForensicTimestamp section below). The old `Filetime`/`WinFiletime`/`UnixTimestamp` are gone: build a `ForensicTimestamp` from the stored format (`from_win_filetime`, `from_unix_secs`, ...)
+- `RegString`, `RegMultiString`, `RegEncoding` — registry names and strings as stored: the bytes, their encoding and the decoded text, with `is_lossy()`. They deref to `str`/`[String]`
+- `FieldSpec`, `FieldType`, `Presence`, `FieldViolation` — the fields a parser declares in `ParserDescriptor::with_fields`; `utils::testing::assert_records_conform` checks records against them
+- `ErrorKind` — `ForensicError::kind()`: what to do about an error (`NotFound`, `Unsupported`, `Corrupt`, `Io`, `LimitExceeded`, `Cancelled`, `Denied`, `Other`)
+- `reg_windows` — `traits::registry::windows` (`users`, `system_root`, `build`, ...), renamed in the prelude so it never collides with a crate's own `windows` module
+- Not in the prelude, import from their modules: the capability layer (`capabilities::*`), the bridge (`bridge::*`), `fact_store::*`, `entity::*`
 - Logging macros: `error!`, `warn!`, `info!`, `debug!`, `trace!`, `log!` — engineer-facing diagnostics, not forensic alerts
 - `Finding`, `FindingSeverity`, `FindingCategory` — structured, severity-ranked forensic alerts (`src/pipeline/finding.rs`), produced by an `Analyzer` and routed to every `TriageSink`
 - `TriagePipeline`, `TriagePipelineBuilder`, `ParallelPipeline`, `ArtifactParserFactory`, `ParserDescriptor`, `ParserRun`, `ParseContext`, `ParserRegistry`, `Analyzer`, `Enricher`, `TriageSink`, `TriageContext`, `TriageSources` — pipeline orchestration (`src/pipeline/`): run `ArtifactParserFactory`s/`Analyzer`s/`Enricher`s over `TriageSources`, route `Finding`s to `TriageSink`s
@@ -212,9 +216,18 @@ invalid_offset!(offset, context);          // returns Err for bad offsets
 missing_data!("message {}", x);            // returns Err for absent data
 
 // Direct constructors (use when macros don't fit)
-ForensicError::bad_format_str("description") // DEPRECATED since 0.14.0 — use ensure_format! instead
-ForensicError::missing_str("description")    // DEPRECATED since 0.14.0 — use missing_data! instead
+ForensicError::invalid_format("prefetch", "bad signature");
+ForensicError::missing_data("SRUM table", CompactString::const_new("absent"));
+ForensicError::cancelled("MyParser");
+ForensicError::limit_exceeded("MyParser", LimitExceeded::NestingDepth { at: 9, max: 8 });
+ForensicError::unsupported("lz4 payload", "built without the lz4 feature");
 ```
+
+**What to do about an error**: `ForensicError::kind()` returns an `ErrorKind` (`NotFound`,
+`Unsupported`, `Corrupt`, `Io`, `LimitExceeded`, `Cancelled`, `Denied`, `Other`), looking through
+`with_path`/`with_offset` context. Tell an expected absence from a failure with
+`e.is_not_found()` (or `kind() == ErrorKind::NotFound`), never by matching a bare variant: a
+wrapped error no longer matches it.
 
 **Error categories** (ForensicError variants):
 - `Buffer` — out of bounds, insufficient space
@@ -225,6 +238,8 @@ ForensicError::missing_str("description")    // DEPRECATED since 0.14.0 — use 
 - `Cast` — type conversion failures
 - `Timestamp` — invalid time values
 - `Io` — generic I/O
+- `Cancelled`, `LimitExceeded`, `Unsupported` — cancellation, a `Limits` budget, a recognized input this build cannot handle
+- `Contextualized` — another error plus a path and/or offset (`with_path`, `with_offset`)
 - `Other` — fallback
 
 ### String Types
@@ -247,7 +262,8 @@ let msg = CompactString::from(format!("key '{}' not found", key_name));
 `ForensicData` stores artifact fields in a `BTreeMap<Text, Field>` — ordered storage matters for forensic reproducibility. Use the typed accessor methods to safely read and (lazily) convert fields:
 
 ```rust
-let data: ForensicData = ForensicData::new(&artifact);
+// Every record needs a host, an artifact and a real ProvenanceId (from ctx.register_source(..).mint(..)).
+let mut data = ForensicData::new(ctx.host(), WindowsArtifacts::Prefetch.into(), provenance);
 data.insert(Text::Borrowed("pid"), Field::U64(1234));
 
 // Read with in-place type coercion:
@@ -260,19 +276,18 @@ let name: Option<&str> = data.get_str("process_name");
 The `Field` enum is the union type for all artifact field values:
 
 ```rust
+#[non_exhaustive]
 pub enum Field {
     Null,
-    Text(Text),      // string data
-    Ip(Ip),          // IPv4 (V4(u32)) or IPv6 (V6(u128))
-    Domain(String),  // semantic domain name — currently constructed from external data only
-    User(String),    // semantic user name  — currently constructed from external data only
-    AssetID(String), // semantic asset ID   — currently constructed from external data only
+    Text(Text),               // string data
+    Ip(Ip),                   // IPv4 (V4(u32)) or IPv6 (V6(u128))
     U64(u64),
     I64(i64),
     F64(f64),
-    Date(Filetime),  // Windows FILETIME as parsed struct
+    Date(ForensicTimestamp),  // nanosecond-precision UTC instant
     Array(Vec<Text>),
-    Path(PathBuf),   // currently pattern-matched only; not yet constructed internally
+    Bool(bool),               // a flag (never U64(0|1): a flag is not a count)
+    Bytes(Vec<u8>),           // raw bytes as read; lowercase hex in JSON
 }
 ```
 
@@ -280,10 +295,10 @@ Use `From`/`Into` implementations for ergonomic construction:
 ```rust
 let f: Field = "hello".into();              // Field::Text(...)
 let f: Field = 42u64.into();                // Field::U64(42)
-let f: Field = true.into();                 // Field::U64(1)
+let f: Field = true.into();                 // Field::Bool(true)
+let f: Field = raw_bytes.to_vec().into();   // Field::Bytes(...)
 let f: Field = Ip::V4(0xC0A80101).into();   // Field::Ip(...)
-let f: Field = my_filetime.into();          // Field::Date(...)
-let f: Field = my_forensic_ts.into();       // Field::Date(...) via Filetime conversion
+let f: Field = my_forensic_ts.into();       // Field::Date(...)
 ```
 
 ### Naming Conventions
@@ -408,7 +423,7 @@ let key = registry.key(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion")?;
 
 `src/utils/testing/vfs.rs` similarly provides `InMemoryVirtualFileSystem`, implementing `FileSystem`, for filesystem-dependent code that shouldn't touch the real disk.
 
-Also available: `TestingEventLogReader` with `basic_event_log()` for event log tests, and `testing_logger_dummy()` for capturing logging messages in tests.
+Also available: `TestingEventLogReader` with `basic_event_log()` for event log tests, `capture_logs()` for asserting on log output, `assert_records_conform()` for a parser's declared fields, and `assert_registry_walk()` for any `Registry` backend (it reopens and re-reads everything a listing returns).
 
 ```rust
 use forensic_rs::utils::testing::basic_event_log;
@@ -421,25 +436,22 @@ while let Some(record) = iter.next().unwrap() {
 
 ### In-Memory Databases
 
-For SQL trait tests, use the `sqlite` dev-dependency with in-memory databases:
-
-```rust
-let conn = sqlite::open(":memory:").unwrap();
-```
+For `ForensicDb` consumers, use `utils::testing::InMemoryForensicDb`/`InMemoryTable`.
 
 ### Filesystem Tests
 
 Use `std::env::temp_dir()` for temporary files in VFS tests. Clean up after the test or use unique file names to avoid conflicts.
 
-### Thread-Local Receivers
+### Capturing Logs
 
-The logging and notification systems use thread-local channels. In tests, set up a receiver before exercising macro code, then assert on received messages:
+Logging is process-wide (the `log` facade). `capture_logs()` installs one shared capture logger
+for the test binary and returns a view of everything logged after it, from any thread. Tests run
+in parallel in one process, so assert on a marker unique to your test, not on counts:
 
 ```rust
-let receiver = testing_logger_dummy();
-error!("test message");
-let msg = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
-assert_eq!(msg.level, Level::Error);
+let capture = forensic_rs::utils::testing::capture_logs();
+warn!("my-test-marker {}", value);
+assert_eq!(capture.containing("my-test-marker").len(), 1);
 ```
 
 ### Test Module Convention
@@ -672,7 +684,7 @@ forensic-rs = { version = "0.14", default-features = false }
 
 ### CI
 
-GitHub Actions runs `cargo test --verbose` on **ubuntu-latest**, **windows-latest**, and **macos-latest** with the stable Rust toolchain on every push/PR to `main`.
+GitHub Actions runs `cargo test --verbose` on **ubuntu-latest**, **windows-latest**, and **macos-latest** with the stable Rust toolchain on every push to `main` or `v14` and on every pull request.
 
 ### Commit Message Format
 
@@ -725,10 +737,6 @@ ts.milliseconds(); ts.microseconds(); ts.utc_offset_minutes(); ts.flags();
 // Output conversions
 ts.to_unix_secs(); ts.to_unix_millis(); ts.to_unix_micros();
 ts.to_win_filetime()?; // -> ForensicResult<u64>; fails if the instant predates the FILETIME epoch
-
-// One-directional conversion from the legacy Filetime type — Filetime -> ForensicTimestamp only,
-// there is no reverse `From<ForensicTimestamp> for Filetime`
-let ts: ForensicTimestamp = my_filetime.into();
 
 // Fixed-width (de)serialization for on-disk/wire formats
 let bytes: [u8; 16] = ts.to_le_bytes();
@@ -799,7 +807,11 @@ for entry in key.keys()? {
 | `get_ip(name)` | Get field as Ip with lazy coercion |
 | `get_str(name)` | Get field as &str with lazy coercion |
 | `get_array(name)` | Get field as &Vec\<Text\> with lazy coercion |
-| `get_date(name)` | Get field as &Filetime (Date fields only) |
+| `get_date(name)` | Get field as &ForensicTimestamp (Date fields only) |
+| `field_as_u64/i64/f64/str/ip/date(name)` | Read-only typed accessors (no coercion of the stored value) |
+| `field_as_bool(name)` | Only a `Field::Bool` (a `U64(1)` is not `true`) |
+| `field_as_bytes(name)` | Only a `Field::Bytes` |
+| `fields_only()` | Serializable field map **without** provenance/anomalies (`ForensicData` itself has no `Serialize`) |
 | `extend_from(other)` | Merge fields from another ForensicData |
 | `len()` | Number of fields |
 | `is_empty()` | Whether container has no fields |
@@ -813,7 +825,7 @@ for entry in key.keys()? {
 
 ```rust
 pub struct ForensicActivity {
-    pub timestamp: Filetime,
+    pub timestamp: ForensicTimestamp,
     pub user: String,
     pub session_id: SessionId,
     pub activity: ActivityType,
@@ -841,3 +853,12 @@ These changes affect downstream code:
 4. **`Mounted`/`MountKind` are `#[non_exhaustive]`**: both gained a `FileSet` variant, and both are now `#[non_exhaustive]` so future mount kinds are not semver-breaking. Any exhaustive `match` on either outside this crate needs a wildcard arm.
 5. **`MemorySpillStore::default()` changed value**: it was a derived `Default` over a lone byte budget, so `limit` was `0` and the store silently refused every non-empty stream. It now returns `Limits::default().materialize_in_memory_limit` (32 MiB). Compilation is unaffected; a caller that genuinely wanted a refusing store must now say `MemorySpillStore::new(0)`.
 6. **New defaulted trait methods**: `ForensicDb::as_recovery()` and `ForensicRows::allocated()`/`recovery()`/`locus()`. All have defaults, so existing backends keep compiling — but a *wrapper* that delegates to an inner `ForensicRows` must forward the three row methods explicitly, or it will silently relabel a recovered row as allocated (this is why `AuthorizedForensicRows` forwards them).
+7. **`Field::Bool`/`Field::Bytes`**: `From<bool>` now yields `Bool`, and `field_as_u64`/`TryInto<u64>` do not read it; code that tested `== Some(1)` must use `field_as_bool`. Raw bytes go in `Bytes`, not hex text.
+8. **`ForensicData` has no `Serialize`/`Deserialize`**: serialize `data.fields_only()` when dropping provenance is acceptable, or use `ProvenanceJsonlSink`.
+9. **`Artifact` is an open name**: `Artifact::Windows(x)` → `Artifact::from(x)`; `Artifact::Unknown` → `Artifact::UNKNOWN`; a pattern match becomes `==`/`is_under()`/`platform()`. A crate names its own with `Artifact::from_static`.
+10. **Registry strings are `RegString`**: names (`KeyEntry.name`, value names) and `RegValue::{SZ, ExpandSZ, Link, MultiSZ}` keep their stored bytes. `.as_str()`/`TryFrom<RegValue> for String` are unchanged; build values with `RegValue::new_sz`. The lazy iterators yield `ForensicResult` items; reopen listed entries with `RegKey::open_entry`/`value_of`. `KeyEntry` is `#[non_exhaustive]` (`KeyEntry::new`).
+11. **Logging and context**: the channel logger, `initialize_logger`, `testing_logger_dummy` and the thread-local `context()`/`initialize_context` are gone; see `logging` and `context.rs` above.
+12. **One provider model**: `ForensicProvider`/`BridgeValue` are gone; implement `capabilities::ResourceProvider`, attach hooks with `HookedProvider`. `CancellationToken` is `core::cancel::CancellationToken`.
+13. **Every parser declares its fields**: `ParserDescriptor::with_fields(FIELDS)`; frnsc-pipeline's readiness bench fails one that doesn't.
+14. **`RegistryError::{KeyNotFound, ValueNotFound}.key` is `Option<PredefinedHive>`**; the constructors take `impl Into<Option<PredefinedHive>>`.
+

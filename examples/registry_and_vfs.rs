@@ -62,13 +62,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // List users and get system info via the `windows::` free functions
     // (RFC 0001 P1: Windows semantics live outside the core `Registry` trait).
-    let users = windows::users(&registry)?;
+    let users = reg_windows::users(&registry)?;
     println!(
         "Users: {:?}",
         users.iter().map(|u| &u.sid).collect::<Vec<_>>()
     );
 
-    let sys_root = windows::system_root(&registry)?;
+    let sys_root = reg_windows::system_root(&registry)?;
     println!("SystemRoot: {}", sys_root);
 
     // -----------------------------------------------------------------------
@@ -145,7 +145,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Insert a timestamp
     data.add_field(
         TIMESTAMP,
-        Field::Date(Filetime::with_ymd_and_hms(2024, 6, 15, 14, 30, 0, 0).into()),
+        Field::Date(
+            ForensicTimestamp::with_ymd_and_hms(2024, 6, 15, 14, 30, 0, 0).expect("valid date"),
+        ),
     );
 
     // Typed accessors (with lazy coercion)
@@ -223,11 +225,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         println!("\nts1 is after or equal to ts3");
     }
-
-    // Convert between Filetime and ForensicTimestamp
-    let ft = Filetime::from_unix_secs(1718458200);
-    let ts_from_ft: ForensicTimestamp = ft.into();
-    println!("Filetime -> ForensicTimestamp: {}", ts_from_ft);
 
     // -----------------------------------------------------------------------
     // 6. Logging and Findings

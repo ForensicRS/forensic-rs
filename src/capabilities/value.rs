@@ -397,9 +397,9 @@ mod tests {
             CapabilityValue::Text(Text::Owned("127.0.0.1".to_string()))
         );
 
-        let timestamp = crate::utils::time::Filetime::from_unix_secs(1_700_000_000);
+        let timestamp = ForensicTimestamp::from_unix_secs(1_700_000_000);
         assert!(matches!(
-            CapabilityValue::from(Field::Date(timestamp.into())),
+            CapabilityValue::from(Field::Date(timestamp)),
             CapabilityValue::Timestamp(_)
         ));
     }

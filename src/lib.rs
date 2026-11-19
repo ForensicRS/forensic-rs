@@ -87,7 +87,9 @@ pub mod prelude {
         FileSet, FileSetMember, FileSetRole, FormatFactory, HopCost, MountContext, MountKind,
         Mounted, ProbeScore, StructuredObject,
     };
-    pub use crate::traits::registry::windows;
+    /// `traits::registry::windows` (`users`, `system_root`, ...), renamed so it never collides
+    /// with a crate's own `windows` module.
+    pub use crate::traits::registry::windows as reg_windows;
     pub use crate::traits::registry::*;
     pub use crate::traits::vfs::{
         AlternateStreams, CaseSensitivity, DeletedEntry, DeletedFiles, DirEntry, FileAttributes,
@@ -95,8 +97,7 @@ pub mod prelude {
         ReadAt, Region, SourceKind, StreamInfo, Unallocated, VFileType, VirtualFile,
     };
     pub use crate::utils::time::{
-        Filetime, ForensicTimestamp, Timestamp128, TimestampFlags, TimestampPrecision,
-        TimestampSource, UnixTimestamp, WinFiletime, filetime_to_unix_timestamp,
+        ForensicTimestamp, Timestamp128, TimestampFlags, TimestampPrecision, TimestampSource,
     };
     pub use crate::{debug, error, info, log, trace, warn};
     pub use compact_str::CompactString;
@@ -104,34 +105,15 @@ pub mod prelude {
     pub use crate::traits::events::{
         EventLevel, EventLogIterator, EventLogQuery, EventLogReader, EventRecord,
     };
-    // Bridge (threaded transport over capability resources)
-    pub use crate::bridge::BridgeResponse;
-    pub use crate::bridge::client::BridgeClient;
-    pub use crate::bridge::server::{ForensicBridge, ForensicBridgeBuilder};
-    pub use crate::capabilities::{
-        AccessAuditEvent, AccessAuditSink, AccessContext, AccessDecision, AccessKind, AccessPolicy,
-        AccessRequest, AccessRequirements, AllowAllPolicy, AuditedAccessPolicy,
-        AuthorizedEventLogReader, AuthorizedForensicDb, AuthorizedPipelineContext,
-        AuthorizedRegistryReader, AuthorizedSourceFactory, AuthorizedVirtualFileSystem,
-        CapabilityError, CapabilityErrorKind, CapabilityRegistry, CapabilityResult,
-        CapabilityValue, DatabaseProvider, DenyAllPolicy, EventLogProvider, ForensicTool,
-        HookedProvider, InvocationContext, NoopProgressReporter, ObjectSchema, Page, PageRequest,
-        PipelineSourceKind, PipelineTaskFactory, PipelineTaskTool, ProgressReporter,
-        ProgressUpdate, ProviderHook, RegistryProvider, ResourceContent, ResourceEntry, ResourceId,
-        ResourceKind, ResourceMetadata, ResourceProvider, ResourceProviderDescriptor,
-        ScopedCapabilityRegistry, ToolContent, ToolDescriptor, ToolHints, ToolResult, ValueSchema,
-        ValueType, VfsProvider, VirtualEntry,
-    };
+    // The bridge (`bridge::`), the capability layer (`capabilities::`), the fact store
+    // (`fact_store::`) and entity ids (`entity::`) are not in the prelude: they are for the tools
+    // that serve or correlate evidence, not for parsers. Import them from their modules.
     pub use crate::collection::{
         CollectionError, CollectionManifest, StaticCollectionManifest, ToolIdentity,
     };
     pub use crate::core::cancel::CancellationToken;
     pub use crate::coverage::{CoverageGap, CoverageGapReason, CoverageReport};
-    pub use crate::entity::{EntityId, EntityKind};
     pub use crate::evidence::{EvidenceItem, EvidenceItemId, EvidenceSet};
-    pub use crate::fact_store::{
-        FactObservation, FactRecord, FactStore, InMemoryFactStore, ObservationOutcome,
-    };
     pub use crate::host_profile::HostProfile;
     pub use crate::investigation::{Investigation, InvestigationId, TenantId};
     pub use crate::provenance::{
