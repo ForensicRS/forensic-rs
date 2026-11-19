@@ -11,6 +11,7 @@ mod db;
 mod events;
 mod factories;
 mod hooks;
+pub mod logging;
 mod parser;
 mod registry;
 mod vfs;
@@ -19,6 +20,7 @@ pub use db::{InMemoryForensicDb, InMemoryTable};
 pub use events::{TestingEventLogReader, basic_event_log};
 pub use factories::TestingFormatFactory;
 pub use hooks::TestingProviderHook;
+pub use logging::{CapturedLog, LogCapture, capture_logs, init_testing_logger};
 pub use parser::{CollectingOutput, TestParserFactory, TestParserFactoryBuilder, collect_run};
 pub use registry::{MountedCell, TestingRegistry};
 pub use vfs::{InMemoryVirtualFile, InMemoryVirtualFileSystem};
@@ -36,20 +38,4 @@ pub fn test_provenance_id() -> ProvenanceId {
     crate::provenance::ProvenanceStore::new()
         .register_source(SourceKey::Synthetic("test".to_string()))
         .mint(Acquisition::LiveApi, Recovery::Allocated)
-}
-
-pub fn init_testing_logger() {
-    let rcv = crate::logging::testing_logger_dummy();
-    std::thread::spawn(move || {
-        loop {
-            let msg = match rcv.recv() {
-                Ok(v) => v,
-                Err(_) => return,
-            };
-            println!(
-                "{:?} - {} - {}:{} - {}",
-                msg.level, msg.module, msg.file, msg.line, msg.data
-            );
-        }
-    });
 }

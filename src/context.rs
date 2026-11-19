@@ -1,12 +1,16 @@
-use std::cell::RefCell;
+//! The identity of an analysis run: host, tenant and artifact metadata.
+//!
+//! This is plain data carried by
+//! [`TriageContext`](crate::pipeline::context::TriageContext) and seen by
+//! parsers through [`ParseContext`](crate::pipeline::context::ParseContext).
+//! There is no thread-local or global copy: code that needs the host reads it
+//! from the context it was handed (or from the record's `host` field), so a
+//! worker thread can never silently see an empty one.
+
 use std::collections::BTreeMap;
 
 use crate::artifact::Artifact;
 use crate::field::Text;
-
-thread_local! {
-    pub(crate) static FORENSIC_CONTEXT : RefCell<ForensicContext> = RefCell::new(ForensicContext::default());
-}
 
 #[derive(Default, Debug, Clone)]
 pub struct ForensicContext {
@@ -15,67 +19,4 @@ pub struct ForensicContext {
     pub tenant: String,
     /// Extensible key-value metadata for custom analysis context.
     pub metadata: BTreeMap<Text, Text>,
-}
-
-/// Simplifys the creation of new events with the context of the analysis: artifact being processed, name of the machine where the artifacts came from and the name of the client/tenant.
-pub fn initialize_context(context: ForensicContext) {
-    let _ = FORENSIC_CONTEXT.with(|v| {
-        let mut brw = v.borrow_mut();
-        *brw = context;
-        Ok::<(), ()>(())
-    });
-}
-
-/// Gets the context of the analysis
-pub fn context() -> ForensicContext {
-    FORENSIC_CONTEXT.with(|context| context.borrow().clone())
-}
-
-/// Changes the type of artifact being processed by the current thread
-pub fn set_artifact<A: Into<Artifact>>(artifact: A) {
-    let artifact = artifact.into();
-    FORENSIC_CONTEXT.with(|context| {
-        let mut borrowed = context.borrow_mut();
-        borrowed.artifact = artifact;
-    })
-}
-
-/// Change the tenant ID for which artifacts are being processed by the current thread
-pub fn set_tenant(tenant: String) {
-    FORENSIC_CONTEXT.with(|context| {
-        let mut borrowed = context.borrow_mut();
-        borrowed.tenant = tenant;
-    })
-}
-/// Change the name of the computer for which artifacts are being processed by the current thread
-pub fn set_host(host: String) {
-    FORENSIC_CONTEXT.with(|context| {
-        let mut borrowed = context.borrow_mut();
-        borrowed.host = host;
-    })
-}
-
-#[test]
-fn should_initialize_and_read_back_context() {
-    // `ForensicData` no longer has a zero-argument `Default`/context-pulling
-    // constructor — every `ForensicData` requires a real `ProvenanceId`
-    // (see `src/data.rs`), which the thread-local `ForensicContext` has no
-    // way to supply. This test now only covers the thread-local context
-    // mechanism itself, not `ForensicData`.
-    use crate::artifact::Artifact;
-    use crate::artifact::RegistryArtifacts;
-    let context = ForensicContext {
-        artifact: RegistryArtifacts::AutoRuns.into(),
-        host: "Agent007".into(),
-        tenant: "MI6".into(),
-        metadata: BTreeMap::new(),
-    };
-    initialize_context(context);
-    let restored = crate::context::context();
-    assert_eq!("Agent007", restored.host);
-    assert_eq!("MI6", restored.tenant);
-    assert_eq!(
-        Into::<Artifact>::into(RegistryArtifacts::AutoRuns),
-        restored.artifact
-    );
 }

@@ -7,7 +7,6 @@
 //! - `Field` enum and `Into` conversions
 //! - `ForensicTimestamp` multi-format constructors
 //! - Logging macros (`info!`, `warn!`, `error!`) and forensic `Finding`s
-//! - `ForensicContext` initialization
 //!
 //! Run with: `cargo run --example registry_and_vfs`
 
@@ -119,14 +118,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 3. ForensicData: container, fields, typed accessors, ECS dictionary
     // -----------------------------------------------------------------------
     println!("\n=== ForensicData Container ===\n");
-
-    // Initialize context for logging macros to pick up host/tenant.
-    initialize_context(forensic_rs::context::ForensicContext {
-        host: "WORKSTATION01".into(),
-        tenant: "ACME".into(),
-        artifact: Artifact::Windows(WindowsArtifacts::WinEvt(WindowsEvents::Security)),
-        metadata: Default::default(),
-    });
 
     // Every ForensicData requires a real ProvenanceId. Outside a pipeline
     // (no TriageContext here), mint one from a standalone ProvenanceStore.

@@ -1,23 +1,39 @@
-use std::time::Duration;
-
-use forensic_rs::logging::testing_logger_dummy;
-
-
-#[macro_use]
-extern crate forensic_rs;
+use forensic_rs::logging::Level;
+use forensic_rs::utils::testing::capture_logs;
+use forensic_rs::{debug, error, info, log, trace, warn};
 
 #[test]
-fn test_all_logging() {
-    let receiver = testing_logger_dummy();
-    error!("This is log name: {}", "PEPE");
-    warn!("This is log name: {}", "PEPE");
-    info!("This is log name: {}", "PEPE");
-    debug!("This is log name: {}", "PEPE");
-    trace!("This is log name: {}", "PEPE");
-    for _i in 1..6 {
-        let msg = receiver
-            .recv_timeout(Duration::from_millis(1000))
-            .expect("Should send a message");
-        println!("{:?}", msg);
-    }
+fn every_macro_reaches_the_installed_logger() {
+    let capture = capture_logs();
+    error!("logging-test-marker {}", "error");
+    warn!("logging-test-marker {}", "warn");
+    info!("logging-test-marker {}", "info");
+    debug!("logging-test-marker {}", "debug");
+    trace!("logging-test-marker {}", "trace");
+    log!(Level::Info, "logging-test-marker {}", "log");
+    let levels: Vec<Level> = capture
+        .containing("logging-test-marker")
+        .into_iter()
+        .map(|r| r.level)
+        .collect();
+    assert_eq!(
+        levels,
+        vec![
+            Level::Error,
+            Level::Warn,
+            Level::Info,
+            Level::Debug,
+            Level::Trace,
+            Level::Info
+        ]
+    );
+}
+
+#[test]
+fn records_carry_the_call_site_module() {
+    let capture = capture_logs();
+    warn!("module-marker-81c2");
+    let records = capture.containing("module-marker-81c2");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].target, module_path!());
 }

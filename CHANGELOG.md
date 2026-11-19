@@ -44,6 +44,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Logging goes through the `log` crate.** `forensic_rs::{error, warn, info, debug, trace, log}!`
+  forward to `log`'s macros under the same paths, so call sites are unchanged, and
+  `logging::{Level, LevelFilter, Log, set_logger, set_max_level, ...}` are `log`'s types. Logging
+  is now process-wide: the old per-thread channel logger silently dropped every message logged
+  on a thread that had not installed one, which included every `ParallelPipeline` worker and the
+  bridge worker. A binary installs a logger; a library never does. With none installed nothing
+  is formatted. `utils::testing::{capture_logs, LogCapture, init_testing_logger}` capture logs in
+  tests.
+- `context::ForensicContext` is plain data carried by `TriageContext`. The thread-local copy and
+  `initialize_context`, `context()`, `set_artifact`, `set_tenant`, `set_host` are removed: code
+  that needs the host reads it from its `ParseContext`/`TriageContext` or the record, instead of
+  getting an empty one on a thread nobody initialized.
 - `RegistryError::{KeyNotFound, ValueNotFound}.key` is `Option<PredefinedHive>`: a live backend
   opening below a non-root handle does not know the hive, and must not name one.
   `ForensicError::registry_key_not_found`/`registry_value_not_found` take
@@ -54,6 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `logging::{Logger, Message, initialize_logger, testing_logger_dummy, enabled_level}`, the
+  `channel` module, and `context::{initialize_context, context, set_artifact, set_tenant,
+  set_host}` (see Changed).
 - The deprecated `ForensicError::{bad_format_str, bad_format_string, missing_str,
   missing_string}` (marked `since = "0.15.0"`, unused).
 

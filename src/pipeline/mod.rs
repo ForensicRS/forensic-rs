@@ -194,7 +194,6 @@ impl TriagePipeline {
         sources: &TriageSources,
         cancellation: CancellationToken,
     ) -> ForensicResult<PipelineResult> {
-        self.context.install();
         self.context.attach_sources(sources);
 
         let mut result = PipelineResult::default();

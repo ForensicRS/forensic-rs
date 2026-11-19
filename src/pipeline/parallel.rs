@@ -222,10 +222,8 @@ impl ParallelPipelineTask for StandardParallelTask {
             return;
         }
 
-        // Install the thread-local ForensicContext for this worker thread.
         // Fall back to a default context if none was provided.
         let mut context = self.context.take().unwrap_or_default();
-        context.install();
 
         // Create data sources on the worker thread via the factory.
         let sources = (self.sources_factory)();
@@ -387,9 +385,7 @@ impl StandardParallelTaskBuilder {
 
     /// Set the [`TriageContext`] for this task.
     ///
-    /// If not set, a default context is used.  The context is installed as
-    /// the thread-local [`ForensicContext`](crate::context::ForensicContext)
-    /// at the start of task execution.
+    /// If not set, a default context is used.
     pub fn context(mut self, ctx: TriageContext) -> Self {
         self.context = Some(ctx);
         self
@@ -501,7 +497,6 @@ impl ParallelPipelineTask for AnalysisModule {
         }
 
         let mut context = self.context.take().unwrap_or_default();
-        context.install();
 
         // All parsers for this module share one TriageSources instance,
         // created on the worker thread via the factory.
@@ -1242,6 +1237,32 @@ mod tests {
         assert_eq!(result.task_stats["task_a"].items_processed, 5);
         assert_eq!(result.task_stats["task_b"].items_processed, 3);
         assert!(result.errors.is_empty());
+    }
+
+    #[test]
+    fn worker_thread_logs_reach_the_installed_logger() {
+        // The old thread-local logger dropped everything a worker logged.
+        let capture = crate::utils::testing::capture_logs();
+        let task = StandardParallelTaskBuilder::new("logging_task")
+            .parser(mock_parser_with_records(1, "host-log"))
+            .sources(|| {
+                crate::warn!("parallel-worker-log-marker-7f3a");
+                TriageSources::builder().build()
+            })
+            .build()
+            .unwrap();
+        let mut pipeline = ParallelPipeline::builder()
+            .workers(1)
+            .task(Box::new(task))
+            .sink(Box::new(CountingSink::new()))
+            .build()
+            .unwrap();
+        pipeline.run().unwrap();
+
+        let logged = capture.containing("parallel-worker-log-marker-7f3a");
+        assert_eq!(logged.len(), 1, "the worker's warn! was lost");
+        assert_eq!(logged[0].level, crate::logging::Level::Warn);
+        assert_ne!(logged[0].thread, std::thread::current().id());
     }
 
     #[test]

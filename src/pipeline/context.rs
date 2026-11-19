@@ -5,7 +5,7 @@ use crate::{
     artifact::Artifact,
     bridge::CancellationToken,
     catalog::{ArtifactResolution, LocatedFiles, Os, expand, locate_files, resolve_expansion},
-    context::{ForensicContext, initialize_context},
+    context::ForensicContext,
     core::locator::{EvidenceLocator, LocatorSegment},
     err::ForensicError,
     field::{Field, Ip, Text},
@@ -22,7 +22,7 @@ use crate::{
 
 /// Shared context for a triage pipeline run.
 ///
-/// Wraps the thread-local `ForensicContext` (host, tenant, artifact metadata)
+/// Wraps a `ForensicContext` (host, tenant, artifact metadata)
 /// and adds an extensible key-value store that enrichers can read/write and
 /// analyzers can read during pipeline execution, plus the [`ProvenanceStore`]
 /// for this run — the non-global owner every [`crate::data::ForensicData`]'s
@@ -280,12 +280,6 @@ impl TriageContext {
     /// Get the current tenant.
     pub fn tenant(&self) -> &str {
         &self.forensic.tenant
-    }
-
-    /// Install this context into the thread-local `ForensicContext`,
-    /// so that logging macros pick it up.
-    pub(crate) fn install(&self) {
-        initialize_context(self.forensic.clone());
     }
 }
 
@@ -679,14 +673,5 @@ mod tests {
         }
         ctx.remove("timezone");
         assert!(!ctx.contains_key("timezone"));
-    }
-
-    #[test]
-    fn should_install_forensic_context() {
-        let ctx = TriageContext::new("SERVER01", "TenantX");
-        ctx.install();
-        let fc = crate::context::context();
-        assert_eq!(fc.host, "SERVER01");
-        assert_eq!(fc.tenant, "TenantX");
     }
 }

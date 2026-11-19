@@ -3,7 +3,6 @@ pub mod artifact;
 pub mod bridge;
 pub mod capabilities;
 pub mod catalog;
-pub mod channel;
 pub mod collection;
 pub mod context;
 pub mod core;
@@ -36,7 +35,6 @@ pub mod prelude {
         Os, RegistryValueRef, ResolvedFile, ResolvedKey, ResolvedValue, Separator, SliceCatalog,
         SourceEntry, UnresolvedSource,
     };
-    pub use crate::context::initialize_context;
     pub use crate::core::fs::glob::GlobOutcome;
     pub use crate::core::fs::{
         ChRootFileSystem, ConcatReadAt, ContainerFs, DescentPolicy, MountTable, OverlayFs,
@@ -50,9 +48,7 @@ pub mod prelude {
     pub use crate::dictionary::*;
     pub use crate::err::*;
     pub use crate::field::{Field, FieldAccess, Ip, Text, text, text_owned};
-    pub use crate::logging::{
-        Level, Message, enabled_level, initialize_logger, max_level, set_max_level,
-    };
+    pub use crate::logging::{Level, LevelFilter};
     pub use crate::parsing::{ByteReader, FromBytes, read_to_reader};
     #[cfg(feature = "serde")]
     pub use crate::pipeline::sinks::{JsonlFindingSink, JsonlTimelineSink, ProvenanceJsonlSink};

@@ -125,7 +125,13 @@ impl<'a, T: FileSystem + ?Sized> Walk<'a, T> {
             Ok(iter) => self.stack.push((iter, depth)),
             Err(e) => {
                 if self.opts.skip_errors {
-                    crate::warn!("walk: skipping unreadable dir {path}: {e}");
+                    // A directory that is not there (a glob root on a host
+                    // without that software) is expected; a failed read is not.
+                    if e.is_not_found() {
+                        crate::debug!("walk: skipping absent dir {path}: {e}");
+                    } else {
+                        crate::warn!("walk: skipping unreadable dir {path}: {e}");
+                    }
                 }
                 // Surfaced as a yielded item either way — the walk doesn't
                 // abort (the stack still holds the other pending
