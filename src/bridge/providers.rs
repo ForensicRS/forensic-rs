@@ -246,7 +246,7 @@ impl ForensicProvider for RegistryProvider {
         let count = limit as usize;
 
         let keys_page = all_keys.iter().skip(start).take(count).map(|k| NodeEntry {
-            name: Text::Owned(k.name.clone()),
+            name: Text::Owned(k.name.to_string()),
             node_type: NodeType::Container,
             description: None,
         });
@@ -260,7 +260,7 @@ impl ForensicProvider for RegistryProvider {
                 .skip(val_skip)
                 .take(val_take)
                 .map(|(name, _)| NodeEntry {
-                    name: Text::Owned(name.clone()),
+                    name: Text::Owned(name.to_string()),
                     node_type: NodeType::Leaf,
                     description: None,
                 });

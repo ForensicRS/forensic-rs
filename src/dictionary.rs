@@ -100,6 +100,10 @@ pub const REGISTRY_KEY: &str = "registry.key";
 pub const REGISTRY_PATH: &str = "registry.path";
 /// ECS `registry.value`: the value's name, as stored (empty for the default value).
 pub const REGISTRY_VALUE: &str = "registry.value";
+/// ForensicRS extension, not ECS: the stored bytes of the value name in `registry.value`, set
+/// only when that name's decode is lossy (an odd byte count, an unpaired surrogate). See
+/// [`crate::traits::registry::RegString`].
+pub const REGISTRY_VALUE_RAW: &str = "registry.value_raw";
 /// ECS `registry.data.type`: the value's type, as Windows names it (`REG_SZ`).
 pub const REGISTRY_DATA_TYPE: &str = "registry.data.type";
 /// ECS `registry.data.strings`: string data, or a number as decimal text.

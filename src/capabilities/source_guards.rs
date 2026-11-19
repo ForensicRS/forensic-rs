@@ -10,7 +10,9 @@ use crate::traits::db::{
     ForensicValueRef,
 };
 use crate::traits::events::{EventLogIterator, EventLogQuery, EventLogReader, EventRecord};
-use crate::traits::registry::{KeyEntry, KeyInfo, PredefinedHive, RawKey, RegValue, Registry};
+use crate::traits::registry::{
+    KeyEntry, KeyInfo, PredefinedHive, RawKey, RegString, RegValue, Registry,
+};
 use crate::traits::vfs::{
     CaseSensitivity, DirEntry, FileSystem, SourceKind, VMetadata, VirtualFile,
 };
@@ -217,6 +219,14 @@ impl AuthorizedRegistryReader {
         RawKey::from_raw(id)
     }
 
+    /// An enumeration error with the backend's message removed: only its kind.
+    fn redacted(e: &ForensicError) -> ForensicError {
+        ForensicError::other(
+            "AuthorizedRegistryReader",
+            format!("an entry could not be read ({})", e.kind()),
+        )
+    }
+
     fn unknown_handle() -> ForensicError {
         ForensicError::other("AuthorizedRegistryReader", "unknown handle".to_string())
     }
@@ -250,6 +260,51 @@ impl Registry for AuthorizedRegistryReader {
         Ok(self.mint(inner_key, path))
     }
 
+    fn open_child_raw(&self, parent: &RawKey, name: &str) -> ForensicResult<RawKey> {
+        let (path, inner_key) = {
+            let paths = self
+                .paths
+                .lock()
+                .expect("AuthorizedRegistryReader paths lock poisoned");
+            let (parent_inner, parent_path) =
+                paths.get(&parent.raw()).ok_or_else(Self::unknown_handle)?;
+            let path = Self::child_path(parent_path, name);
+            self.ensure_target(Some(&path))?;
+            (path, self.inner.open_child_raw(parent_inner, name)?)
+        };
+        Ok(self.mint(inner_key, path))
+    }
+
+    fn open_entry_raw(&self, parent: &RawKey, name: &RegString) -> ForensicResult<RawKey> {
+        let (path, inner_key) = {
+            let paths = self
+                .paths
+                .lock()
+                .expect("AuthorizedRegistryReader paths lock poisoned");
+            let (parent_inner, parent_path) =
+                paths.get(&parent.raw()).ok_or_else(Self::unknown_handle)?;
+            let path = Self::child_path(parent_path, name);
+            self.ensure_target(Some(&path))?;
+            (path, self.inner.open_entry_raw(parent_inner, name)?)
+        };
+        Ok(self.mint(inner_key, path))
+    }
+
+    fn read_entry_raw(&self, key: &RawKey, name: &RegString) -> ForensicResult<RegValue> {
+        let paths = self
+            .paths
+            .lock()
+            .expect("AuthorizedRegistryReader paths lock poisoned");
+        let (inner_key, path) = paths.get(&key.raw()).ok_or_else(Self::unknown_handle)?;
+        let full = Self::child_path(path, name);
+        self.ensure_target(Some(&full))?;
+        self.inner.read_entry_raw(inner_key, name)
+    }
+
+    // `as_recovery` is deliberately not forwarded: recovered keys and values
+    // carry only hints of where they lived, so the access policy could not
+    // be applied to them path by path.
+
     fn close_raw(&self, key: &RawKey) {
         let entry = self
             .paths
@@ -272,7 +327,7 @@ impl Registry for AuthorizedRegistryReader {
         self.inner.read_raw(inner_key, value)
     }
 
-    fn values_raw(&self, key: &RawKey) -> ForensicResult<Vec<(String, RegValue)>> {
+    fn values_raw(&self, key: &RawKey) -> ForensicResult<Vec<(RegString, RegValue)>> {
         let paths = self
             .paths
             .lock()
@@ -319,7 +374,7 @@ impl Registry for AuthorizedRegistryReader {
     fn values_iter_raw<'a>(
         &'a self,
         key: &RawKey,
-    ) -> ForensicResult<Box<dyn Iterator<Item = (String, RegValue)> + 'a>> {
+    ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<(RegString, RegValue)>> + 'a>> {
         let (path, inner_iter) = {
             let paths = self
                 .paths
@@ -329,16 +384,25 @@ impl Registry for AuthorizedRegistryReader {
             self.ensure_target(Some(path))?;
             (path.clone(), self.inner.values_iter_raw(inner_key)?)
         };
-        Ok(Box::new(inner_iter.filter(move |(name, _)| {
-            let full = Self::child_path(&path, name);
-            self.ensure_target(Some(&full)).is_ok()
-        })))
+        // A failed read is passed on, but without the backend's message,
+        // which could name a value the policy hides.
+        Ok(Box::new(
+            inner_iter
+                .filter(move |item| match item {
+                    Ok((name, _)) => {
+                        let full = Self::child_path(&path, name);
+                        self.ensure_target(Some(&full)).is_ok()
+                    }
+                    Err(_) => true,
+                })
+                .map(|item| item.map_err(|e| Self::redacted(&e))),
+        ))
     }
 
     fn keys_iter_raw<'a>(
         &'a self,
         key: &RawKey,
-    ) -> ForensicResult<Box<dyn Iterator<Item = KeyEntry> + 'a>> {
+    ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<KeyEntry>> + 'a>> {
         let (path, inner_iter) = {
             let paths = self
                 .paths
@@ -348,10 +412,17 @@ impl Registry for AuthorizedRegistryReader {
             self.ensure_target(Some(path))?;
             (path.clone(), self.inner.keys_iter_raw(inner_key)?)
         };
-        Ok(Box::new(inner_iter.filter(move |entry| {
-            let full = Self::child_path(&path, &entry.name);
-            self.ensure_target(Some(&full)).is_ok()
-        })))
+        Ok(Box::new(
+            inner_iter
+                .filter(move |item| match item {
+                    Ok(entry) => {
+                        let full = Self::child_path(&path, &entry.name);
+                        self.ensure_target(Some(&full)).is_ok()
+                    }
+                    Err(_) => true,
+                })
+                .map(|item| item.map_err(|e| Self::redacted(&e))),
+        ))
     }
 }
 

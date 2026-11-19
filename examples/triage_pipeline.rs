@@ -105,7 +105,7 @@ impl ArtifactParserFactory for AutorunParser {
                 );
                 data.insert(
                     Text::Borrowed("autorun.name"),
-                    Field::Text(Text::Owned(value_name.clone())),
+                    Field::Text(Text::Owned(value_name.to_string())),
                 );
                 data.insert(
                     Text::Borrowed("autorun.value"),

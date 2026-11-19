@@ -41,7 +41,7 @@ fn value_round_trips_seeded_sz(reg: &TestingRegistry) {
     let v = reg
         .value(&format!(r"HKU\{SID}\Volatile Environment"), "USERNAME")
         .unwrap();
-    assert_eq!(v, RegValue::SZ("Tester".to_string()));
+    assert_eq!(v, RegValue::new_sz("Tester"));
 }
 
 fn missing_key_and_missing_value_both_error(reg: &TestingRegistry) {
@@ -64,7 +64,7 @@ fn keys_and_values_enumeration_matches_seeded_data(reg: &TestingRegistry) {
         .values()
         .unwrap()
         .into_iter()
-        .map(|(name, _)| name)
+        .map(|(name, _)| name.into_string())
         .collect();
     names.sort();
     assert_eq!(
@@ -88,48 +88,6 @@ fn key_info_counts_match_seeded_data(reg: &TestingRegistry) {
     assert_eq!(info.subkeys, 0);
 }
 
-fn values_into_and_keys_into_match_vec_returning_methods_and_append(reg: &TestingRegistry) {
-    let env_key = reg
-        .key(&format!(r"HKU\{SID}\Volatile Environment"))
-        .unwrap();
-
-    let mut expected_values = env_key.values().unwrap();
-    expected_values.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut expected_keys = env_key.keys().unwrap();
-    expected_keys.sort_by(|a, b| a.name.cmp(&b.name));
-
-    // Fresh buffer: `_into` must produce the same set as the `Vec`-returning
-    // method it's built on top of.
-    let mut values_out = Vec::new();
-    env_key.values_into(&mut values_out).unwrap();
-    values_out.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(values_out, expected_values);
-
-    let mut keys_out = Vec::new();
-    env_key.keys_into(&mut keys_out).unwrap();
-    keys_out.sort_by(|a, b| a.name.cmp(&b.name));
-    assert_eq!(keys_out.len(), expected_keys.len());
-    for (actual, expected) in keys_out.iter().zip(expected_keys.iter()) {
-        assert_eq!(actual.name, expected.name);
-    }
-
-    // Reused buffer, cleared between calls: repeated enumeration of the same
-    // path must keep producing exactly one set's worth of entries, not
-    // accumulate across calls.
-    values_out.clear();
-    env_key.values_into(&mut values_out).unwrap();
-    assert_eq!(values_out.len(), expected_values.len());
-    values_out.clear();
-    env_key.values_into(&mut values_out).unwrap();
-    assert_eq!(values_out.len(), expected_values.len());
-
-    // Reused buffer, *not* cleared: append semantics mean entries
-    // accumulate — this is the caller's responsibility, not the backend's.
-    let before = values_out.len();
-    env_key.values_into(&mut values_out).unwrap();
-    assert_eq!(values_out.len(), before + expected_values.len());
-}
-
 fn values_iter_and_keys_iter_match_vec_returning_methods(reg: &TestingRegistry) {
     let env_key = reg
         .key(&format!(r"HKU\{SID}\Volatile Environment"))
@@ -140,11 +98,11 @@ fn values_iter_and_keys_iter_match_vec_returning_methods(reg: &TestingRegistry) 
     let mut expected_keys = env_key.keys().unwrap();
     expected_keys.sort_by(|a, b| a.name.cmp(&b.name));
 
-    let mut values_via_iter: Vec<_> = env_key.values_iter().unwrap().collect();
+    let mut values_via_iter: Vec<_> = env_key.values_iter().unwrap().map(Result::unwrap).collect();
     values_via_iter.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(values_via_iter, expected_values);
 
-    let mut keys_via_iter: Vec<_> = env_key.keys_iter().unwrap().collect();
+    let mut keys_via_iter: Vec<_> = env_key.keys_iter().unwrap().map(Result::unwrap).collect();
     keys_via_iter.sort_by(|a, b| a.name.cmp(&b.name));
     assert_eq!(keys_via_iter.len(), expected_keys.len());
     for (actual, expected) in keys_via_iter.iter().zip(expected_keys.iter()) {
@@ -233,10 +191,6 @@ macro_rules! registry_conformance_battery {
                 key_info_counts_match_seeded_data(&$make);
             }
             #[test]
-            fn values_into_and_keys_into_match_vec_returning_methods_and_append_test() {
-                values_into_and_keys_into_match_vec_returning_methods_and_append(&$make);
-            }
-            #[test]
             fn values_iter_and_keys_iter_match_vec_returning_methods_test() {
                 values_iter_and_keys_iter_match_vec_returning_methods(&$make);
             }
@@ -270,3 +224,9 @@ macro_rules! registry_conformance_battery {
 }
 
 registry_conformance_battery!(testing_registry, TestingRegistry::new());
+
+/// The backend-independent walk every backend runs (`utils::testing::registry_walk`).
+#[test]
+fn testing_registry_passes_the_walk() {
+    forensic_rs::utils::testing::assert_registry_walk(&TestingRegistry::new(), "HKU", 1_000);
+}

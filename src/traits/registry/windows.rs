@@ -96,7 +96,7 @@ pub fn users_with_errors(
                     continue;
                 }
                 let raw_path = profile_list
-                    .open(&entry.name)
+                    .open_entry(&entry)
                     .and_then(|k| k.value("ProfileImagePath"))
                     .and_then(String::try_from);
                 let profile_path = match raw_path {
@@ -111,9 +111,9 @@ pub fn users_with_errors(
                     .and_then(|p| p.rsplit(['\\', '/']).next())
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                seen.insert(entry.name.clone());
+                seen.insert(entry.name.to_string());
                 profiles.push(UserProfile {
-                    sid: entry.name,
+                    sid: entry.name.to_string(),
                     profile_path: profile_path.map(FPathBuf::from).unwrap_or_default(),
                     name,
                 });
@@ -264,8 +264,8 @@ pub fn build(reg: &dyn Registry) -> ForensicResult<WindowsVersion> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::registry::RegValue;
     use crate::traits::registry::raw::{KeyEntry, KeyInfo, PredefinedHive, RawKey};
+    use crate::traits::registry::{RegString, RegValue};
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
@@ -288,14 +288,8 @@ mod tests {
             values.insert(
                 r"SOFTWARE\Microsoft\Windows NT\CurrentVersion".to_string(),
                 vec![
-                    (
-                        "SystemRoot".to_string(),
-                        RegValue::SZ(r"C:\Windows".to_string()),
-                    ),
-                    (
-                        "CurrentBuild".to_string(),
-                        RegValue::SZ("19045".to_string()),
-                    ),
+                    ("SystemRoot".to_string(), RegValue::new_sz(r"C:\Windows")),
+                    ("CurrentBuild".to_string(), RegValue::new_sz("19045")),
                 ],
             );
             children.insert(
@@ -310,7 +304,7 @@ mod tests {
                 r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\S-1-5-21-1".to_string(),
                 vec![(
                     "ProfileImagePath".to_string(),
-                    RegValue::SZ(r"%systemroot%\Users\Bob".to_string()),
+                    RegValue::new_sz(r"%systemroot%\Users\Bob"),
                 )],
             );
             children.insert(
@@ -393,9 +387,17 @@ mod tests {
                     )
                 })
         }
-        fn values_raw(&self, key: &RawKey) -> ForensicResult<Vec<(String, RegValue)>> {
+        fn values_raw(&self, key: &RawKey) -> ForensicResult<Vec<(RegString, RegValue)>> {
             let path = self.path_of(key)?;
-            Ok(self.values.get(&path).cloned().unwrap_or_default())
+            Ok(self
+                .values
+                .get(&path)
+                .map(|v| {
+                    v.iter()
+                        .map(|(n, v)| (RegString::from_text(n.as_str()), v.clone()))
+                        .collect()
+                })
+                .unwrap_or_default())
         }
         fn keys_raw(&self, key: &RawKey) -> ForensicResult<Vec<KeyEntry>> {
             let path = self.path_of(key)?;
@@ -405,11 +407,7 @@ mod tests {
                 .map(|children| {
                     children
                         .iter()
-                        .map(|name| KeyEntry {
-                            name: name.clone(),
-                            last_write: None,
-                            allocated: true,
-                        })
+                        .map(|name| KeyEntry::new(name.as_str(), None, true))
                         .collect()
                 })
                 .unwrap_or_default())
@@ -425,24 +423,29 @@ mod tests {
         fn values_iter_raw<'a>(
             &'a self,
             key: &RawKey,
-        ) -> ForensicResult<Box<dyn Iterator<Item = (String, RegValue)> + 'a>> {
+        ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<(RegString, RegValue)>> + 'a>>
+        {
             let path = self.path_of(key)?;
             Ok(match self.values.get(&path) {
-                Some(values) => Box::new(values.iter().cloned()),
+                Some(values) => Box::new(
+                    values
+                        .iter()
+                        .map(|(n, v)| Ok((RegString::from_text(n.as_str()), v.clone()))),
+                ),
                 None => Box::new(std::iter::empty()),
             })
         }
         fn keys_iter_raw<'a>(
             &'a self,
             key: &RawKey,
-        ) -> ForensicResult<Box<dyn Iterator<Item = KeyEntry> + 'a>> {
+        ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<KeyEntry>> + 'a>> {
             let path = self.path_of(key)?;
             Ok(match self.children.get(&path) {
-                Some(children) => Box::new(children.iter().map(|name| KeyEntry {
-                    name: name.clone(),
-                    last_write: None,
-                    allocated: true,
-                })),
+                Some(children) => Box::new(
+                    children
+                        .iter()
+                        .map(|name| Ok(KeyEntry::new(name.as_str(), None, true))),
+                ),
                 None => Box::new(std::iter::empty()),
             })
         }

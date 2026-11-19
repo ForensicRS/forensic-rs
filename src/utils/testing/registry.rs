@@ -1,6 +1,6 @@
 use crate::{
     err::ForensicError,
-    traits::registry::{KeyEntry, KeyInfo, PredefinedHive, RawKey, RegValue, Registry},
+    traits::registry::{KeyEntry, KeyInfo, PredefinedHive, RawKey, RegString, RegValue, Registry},
     utils::time::ForensicTimestamp,
 };
 use compact_str::CompactString;
@@ -246,11 +246,9 @@ impl MountedCell {
     }
 
     fn key_entries(&self) -> impl Iterator<Item = KeyEntry> + '_ {
-        self.keys.iter().map(|(name, cell)| KeyEntry {
-            name: name.clone(),
-            last_write: cell.last_write,
-            allocated: true,
-        })
+        self.keys
+            .iter()
+            .map(|(name, cell)| KeyEntry::new(name.as_str(), cell.last_write, true))
     }
 }
 
@@ -280,7 +278,7 @@ impl TestingRegistry {
     /// Locates the [`MountedCell`] for `path` without collecting any
     /// intermediate name list — the direct-reference counterpart to
     /// [`get_values`](TestingRegistry::get_values)/[`get_keys`](TestingRegistry::get_keys),
-    /// used by the `_into` buffer-reuse overrides below.
+    /// used by the enumeration methods below.
     fn cell_at(&self, path: &str) -> Option<&MountedCell> {
         let (hkey, rest) = split_path(path);
         self.cell.get(&hkey)?.cell_at(rest)
@@ -346,16 +344,17 @@ impl Registry for TestingRegistry {
         })
     }
 
-    fn values_raw(&self, key: &RawKey) -> crate::err::ForensicResult<Vec<(String, RegValue)>> {
+    fn values_raw(&self, key: &RawKey) -> crate::err::ForensicResult<Vec<(RegString, RegValue)>> {
         let path = self.path_of_raw(key)?;
-        let names = self.get_values(&path).unwrap_or_default();
-        Ok(names
-            .into_iter()
-            .filter_map(|name| {
-                let value = self.get_value(&path, &name)?;
-                Some((name, value))
+        Ok(self
+            .cell_at(&path)
+            .map(|cell| {
+                cell.values
+                    .iter()
+                    .map(|(name, value)| (RegString::from_text(name.as_str()), value.clone()))
+                    .collect()
             })
-            .collect())
+            .unwrap_or_default())
     }
 
     fn keys_raw(&self, key: &RawKey) -> crate::err::ForensicResult<Vec<KeyEntry>> {
@@ -373,8 +372,17 @@ impl Registry for TestingRegistry {
         Ok(KeyInfo {
             subkeys: keys.len() as u32,
             values: values.len() as u32,
-            max_subkey_name_length: keys.iter().map(|v| v.len()).max().unwrap_or(0) as u32,
-            max_value_name_length: values.iter().map(|v| v.len()).max().unwrap_or(0) as u32,
+            // In UTF-16 code units, as Windows reports them.
+            max_subkey_name_length: keys
+                .iter()
+                .map(|v| v.encode_utf16().count())
+                .max()
+                .unwrap_or(0) as u32,
+            max_value_name_length: values
+                .iter()
+                .map(|v| v.encode_utf16().count())
+                .max()
+                .unwrap_or(0) as u32,
             max_value_length: 0,
             // Only what a test set with `set_last_write`: unlike the old
             // `RegistryReader::key_info`, this never fabricates a
@@ -383,44 +391,18 @@ impl Registry for TestingRegistry {
         })
     }
 
-    fn values_raw_into(
-        &self,
-        key: &RawKey,
-        out: &mut Vec<(String, RegValue)>,
-    ) -> crate::err::ForensicResult<()> {
-        let path = self.path_of_raw(key)?;
-        if let Some(cell) = self.cell_at(&path) {
-            out.extend(
-                cell.values
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone())),
-            );
-        }
-        Ok(())
-    }
-
-    fn keys_raw_into(
-        &self,
-        key: &RawKey,
-        out: &mut Vec<KeyEntry>,
-    ) -> crate::err::ForensicResult<()> {
-        let path = self.path_of_raw(key)?;
-        if let Some(cell) = self.cell_at(&path) {
-            out.extend(cell.key_entries());
-        }
-        Ok(())
-    }
-
     fn values_iter_raw<'a>(
         &'a self,
         key: &RawKey,
-    ) -> crate::err::ForensicResult<Box<dyn Iterator<Item = (String, RegValue)> + 'a>> {
+    ) -> crate::err::ForensicResult<
+        Box<dyn Iterator<Item = crate::err::ForensicResult<(RegString, RegValue)>> + 'a>,
+    > {
         let path = self.path_of_raw(key)?;
         Ok(match self.cell_at(&path) {
             Some(cell) => Box::new(
                 cell.values
                     .iter()
-                    .map(|(name, value)| (name.clone(), value.clone())),
+                    .map(|(name, value)| Ok((RegString::from_text(name.as_str()), value.clone()))),
             ),
             None => Box::new(std::iter::empty()),
         })
@@ -429,10 +411,12 @@ impl Registry for TestingRegistry {
     fn keys_iter_raw<'a>(
         &'a self,
         key: &RawKey,
-    ) -> crate::err::ForensicResult<Box<dyn Iterator<Item = KeyEntry> + 'a>> {
+    ) -> crate::err::ForensicResult<
+        Box<dyn Iterator<Item = crate::err::ForensicResult<KeyEntry>> + 'a>,
+    > {
         let path = self.path_of_raw(key)?;
         Ok(match self.cell_at(&path) {
-            Some(cell) => Box::new(cell.key_entries()),
+            Some(cell) => Box::new(cell.key_entries().map(Ok)),
             None => Box::new(std::iter::empty()),
         })
     }
@@ -491,7 +475,7 @@ mod new_registry_trait_tests {
         let value = reg
             .value(&format!(r"HKU\{sid}\Volatile Environment"), "USERNAME")
             .unwrap();
-        assert_eq!(value, RegValue::SZ("Tester".to_string()));
+        assert_eq!(value, RegValue::new_sz("Tester"));
     }
 
     #[test]
@@ -644,7 +628,7 @@ mod new_registry_trait_tests {
             .keys()
             .unwrap()
             .into_iter()
-            .map(|k| k.name)
+            .map(|k| k.name.into_string())
             .collect();
         assert_eq!(names, ["Microsoft"]);
         // A missing key is still a typed not-found error, whatever the spelling.

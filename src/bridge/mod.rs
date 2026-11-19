@@ -94,7 +94,9 @@ impl From<crate::traits::registry::RegValue> for BridgeValue {
         use crate::traits::registry::RegValue as RV;
         match rv {
             RV::None => BridgeValue::Null,
-            RV::SZ(s) | RV::ExpandSZ(s) | RV::Link(s) => BridgeValue::Text(Text::Owned(s)),
+            RV::SZ(s) | RV::ExpandSZ(s) | RV::Link(s) => {
+                BridgeValue::Text(Text::Owned(s.into_string()))
+            }
             RV::DWord(v) | RV::DWordBigEndian(v) => BridgeValue::U64(v as u64),
             RV::QWord(v) => BridgeValue::U64(v),
             RV::Binary(v)
@@ -103,7 +105,8 @@ impl From<crate::traits::registry::RegValue> for BridgeValue {
             | RV::ResourceRequirementsList(v) => BridgeValue::Binary(v),
             RV::Unknown { data, .. } => BridgeValue::Binary(data),
             RV::MultiSZ(v) => BridgeValue::Array(
-                v.into_iter()
+                v.into_strings()
+                    .into_iter()
                     .map(|s| BridgeValue::Text(Text::Owned(s)))
                     .collect(),
             ),
@@ -301,7 +304,7 @@ mod tests {
             _ => panic!("expected U64"),
         }
 
-        let bv: BridgeValue = RegValue::SZ("hello".into()).into();
+        let bv: BridgeValue = RegValue::new_sz("hello").into();
         match bv {
             BridgeValue::Text(t) => assert_eq!(t.as_ref(), "hello"),
             _ => panic!("expected Text"),

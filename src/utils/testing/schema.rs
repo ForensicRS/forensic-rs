@@ -77,7 +77,11 @@ pub fn draft_field_specs<'a>(records: impl IntoIterator<Item = &'a ForensicData>
             many if many.iter().all(|t| *t == FieldType::Any) => "FieldType::Any".to_string(),
             many => format!("FieldType::Any /* seen: {many:?} */"),
         };
-        let kind = if count == total { "required" } else { "optional" };
+        let kind = if count == total {
+            "required"
+        } else {
+            "optional"
+        };
         out.push_str(&format!("    FieldSpec::{kind}({name:?}, {ty}),\n"));
     }
     out

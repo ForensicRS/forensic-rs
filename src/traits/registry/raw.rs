@@ -12,7 +12,7 @@
 //! duplicated) are proven by the `trybuild` fixtures under
 //! `tests/compile_fail/` (RFC 0001 implementation plan, workstream F).
 
-use super::RegValue;
+use super::{RegString, RegValue};
 use crate::core::fs::glob::{Component, parse_component, segment_matches};
 use crate::err::{ForensicError, ForensicResult};
 use crate::recovery::Recovered;
@@ -74,14 +74,31 @@ impl RawKey {
 }
 
 /// A key name paired with its last-write time, as returned by
-/// [`Registry::keys_raw`].
+/// [`Registry::keys_raw`]. Reopen it with [`RegKey::open_entry`], which goes
+/// by the stored name rather than its decoded text.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct KeyEntry {
-    pub name: String,
+    /// The name as stored, with its decoded text.
+    pub name: RegString,
     pub last_write: Option<ForensicTimestamp>,
     /// `false` when recovered from an unallocated (deleted) cell rather than
     /// read live. Always `true` for backends without deleted-cell recovery.
     pub allocated: bool,
+}
+
+impl KeyEntry {
+    pub fn new(
+        name: impl Into<RegString>,
+        last_write: Option<ForensicTimestamp>,
+        allocated: bool,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            last_write,
+            allocated,
+        }
+    }
 }
 
 /// Metadata about an open key, analogous to `RegQueryInfoKey`. Parallels the
@@ -97,20 +114,12 @@ pub struct KeyInfo {
 }
 
 /// Everything a backend must implement: seven mechanical, `&self`-based
-/// methods, plus the two required lazy-enumeration methods below, plus two
-/// optional buffer-reuse overrides. `Vec`-returning rather than
+/// methods, plus the two required lazy-enumeration methods below. `Vec`-returning rather than
 /// visitor-callback for the seven core methods — every backend in this
 /// crate already materializes the full list before a visitor loop would run
 /// anyway, so the callback style buys early-exit ergonomics but no real
 /// streaming savings (see the RFC 0001 implementation plan, workstream D1,
 /// for the full justification).
-///
-/// [`values_raw_into`](Registry::values_raw_into)/[`keys_raw_into`](Registry::keys_raw_into)
-/// are a separate, unrelated concern: they don't avoid materializing a
-/// single enumeration, they let a caller that repeats the *same* enumeration
-/// many times (e.g. across every user hive) reuse one buffer instead of
-/// paying a fresh allocation each time. Both default to calling the `Vec`
-/// method above and extending `out` with the result.
 ///
 /// [`values_iter_raw`](Registry::values_iter_raw)/[`keys_iter_raw`](Registry::keys_iter_raw)
 /// are yet another, orthogonal concern: they avoid materializing a *single*
@@ -145,7 +154,8 @@ pub trait Registry: Send + Sync {
     /// internally; [`RegKey::close`] is the fallible, explicit escape hatch.
     fn close_raw(&self, key: &RawKey);
     fn read_raw(&self, key: &RawKey, value: &str) -> ForensicResult<RegValue>;
-    fn values_raw(&self, key: &RawKey) -> ForensicResult<Vec<(String, RegValue)>>;
+    /// Every value of `key`: its stored name and its data.
+    fn values_raw(&self, key: &RawKey) -> ForensicResult<Vec<(RegString, RegValue)>>;
     fn keys_raw(&self, key: &RawKey) -> ForensicResult<Vec<KeyEntry>>;
     fn info_raw(&self, key: &RawKey) -> ForensicResult<KeyInfo>;
 
@@ -154,29 +164,19 @@ pub trait Registry: Send + Sync {
         None
     }
 
-    /// Like [`values_raw`](Registry::values_raw), but appends into a
-    /// caller-owned buffer instead of allocating a fresh `Vec` on every
-    /// call. Intended for a caller that re-enumerates the same-shaped path
-    /// repeatedly (e.g. inside [`RegistryExt::for_each_user_hive`]) — reusing
-    /// one buffer across iterations turns O(n) allocations into O(1)
-    /// amortized. Appends; does not clear `out` first, so the caller owns
-    /// clearing/capacity. The default delegates to
-    /// [`values_raw`](Registry::values_raw) (no savings) — a backend
-    /// overrides this only if it can actually avoid the intermediate `Vec`.
-    fn values_raw_into(
-        &self,
-        key: &RawKey,
-        out: &mut Vec<(String, RegValue)>,
-    ) -> ForensicResult<()> {
-        out.extend(self.values_raw(key)?);
-        Ok(())
+    /// Reopens a child by the name a [`keys_raw`](Registry::keys_raw) entry
+    /// carries. A backend overrides it to match the *stored* name: two names
+    /// that decode alike, or a name whose decode is lossy, then still reopen
+    /// the key that was listed. Defaults to
+    /// [`open_child_raw`](Registry::open_child_raw) on the decoded text.
+    fn open_entry_raw(&self, parent: &RawKey, name: &RegString) -> ForensicResult<RawKey> {
+        self.open_child_raw(parent, name.as_str())
     }
-    /// Like [`keys_raw`](Registry::keys_raw); see
-    /// [`values_raw_into`](Registry::values_raw_into) for the buffer-reuse
-    /// contract this follows.
-    fn keys_raw_into(&self, key: &RawKey, out: &mut Vec<KeyEntry>) -> ForensicResult<()> {
-        out.extend(self.keys_raw(key)?);
-        Ok(())
+    /// Reads a value by the name a [`values_raw`](Registry::values_raw)
+    /// entry carries; see [`open_entry_raw`](Registry::open_entry_raw).
+    /// Defaults to [`read_raw`](Registry::read_raw) on the decoded text.
+    fn read_entry_raw(&self, key: &RawKey, name: &RegString) -> ForensicResult<RegValue> {
+        self.read_raw(key, name.as_str())
     }
 
     /// Lazily enumerates values, one at a time, with no `Vec` of the full
@@ -190,22 +190,26 @@ pub trait Registry: Send + Sync {
     /// an early-exit consumer (`.find(...)`, `.take(n)`) skip producing
     /// entries it never looks at.
     ///
-    /// Deliberately no default (unlike
-    /// [`values_raw_into`](Registry::values_raw_into)): a default that
-    /// boxed `values_raw`'s `Vec` would type-check while silently defeating
-    /// the entire point of this method — every backend must say explicitly
-    /// how it produces entries one at a time.
+    /// Each item is a `Result`: one value that cannot be read is an `Err`
+    /// item and the rest still come, rather than the iteration ending or the
+    /// value silently disappearing.
+    ///
+    /// Deliberately no default: a default that boxed `values_raw`'s `Vec`
+    /// would type-check while silently defeating the entire point of this
+    /// method — every backend must say explicitly how it produces entries
+    /// one at a time.
+    #[allow(clippy::type_complexity)]
     fn values_iter_raw<'a>(
         &'a self,
         key: &RawKey,
-    ) -> ForensicResult<Box<dyn Iterator<Item = (String, RegValue)> + 'a>>;
+    ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<(RegString, RegValue)>> + 'a>>;
     /// Like [`keys_raw`](Registry::keys_raw); see
     /// [`values_iter_raw`](Registry::values_iter_raw) for the laziness
     /// contract, the object-safety rationale, and why there's no default.
     fn keys_iter_raw<'a>(
         &'a self,
         key: &RawKey,
-    ) -> ForensicResult<Box<dyn Iterator<Item = KeyEntry> + 'a>>;
+    ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<KeyEntry>> + 'a>>;
 }
 
 /// RAII guard for an open registry key, tied to the `&'r T` it was opened
@@ -274,33 +278,40 @@ impl<'r, T: Registry + ?Sized> RegKey<'r, T> {
         let raw = self.reg.open_child_raw(&self.raw, name)?;
         Ok(RegKey::from_raw(self.reg, raw))
     }
+    /// Reopens a child listed by [`keys`](RegKey::keys), by its stored name —
+    /// see [`Registry::open_entry_raw`]. Prefer it over
+    /// `open_child(&entry.name)`, which goes by the decoded text.
+    pub fn open_entry(&self, entry: &KeyEntry) -> ForensicResult<RegKey<'r, T>> {
+        let raw = self.reg.open_entry_raw(&self.raw, &entry.name)?;
+        Ok(RegKey::from_raw(self.reg, raw))
+    }
     pub fn value(&self, name: &str) -> ForensicResult<RegValue> {
         self.reg.read_raw(&self.raw, name)
     }
-    pub fn values(&self) -> ForensicResult<Vec<(String, RegValue)>> {
+    pub fn values(&self) -> ForensicResult<Vec<(RegString, RegValue)>> {
         self.reg.values_raw(&self.raw)
+    }
+    /// Reads a value by the stored name a [`values`](Self::values) entry
+    /// carries — see [`Registry::read_entry_raw`].
+    pub fn value_of(&self, name: &RegString) -> ForensicResult<RegValue> {
+        self.reg.read_entry_raw(&self.raw, name)
     }
     pub fn keys(&self) -> ForensicResult<Vec<KeyEntry>> {
         self.reg.keys_raw(&self.raw)
     }
-    /// Buffer-reuse counterpart to [`values`](RegKey::values) — see
-    /// [`Registry::values_raw_into`] for the contract.
-    pub fn values_into(&self, out: &mut Vec<(String, RegValue)>) -> ForensicResult<()> {
-        self.reg.values_raw_into(&self.raw, out)
-    }
-    /// Buffer-reuse counterpart to [`keys`](RegKey::keys) — see
-    /// [`Registry::keys_raw_into`] for the contract.
-    pub fn keys_into(&self, out: &mut Vec<KeyEntry>) -> ForensicResult<()> {
-        self.reg.keys_raw_into(&self.raw, out)
-    }
     /// Lazy counterpart to [`values`](RegKey::values) — see
     /// [`Registry::values_iter_raw`] for the laziness contract.
-    pub fn values_iter(&self) -> ForensicResult<Box<dyn Iterator<Item = (String, RegValue)> + '_>> {
+    #[allow(clippy::type_complexity)]
+    pub fn values_iter(
+        &self,
+    ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<(RegString, RegValue)>> + '_>> {
         self.reg.values_iter_raw(&self.raw)
     }
     /// Lazy counterpart to [`keys`](RegKey::keys) — see
     /// [`Registry::keys_iter_raw`] for the laziness contract.
-    pub fn keys_iter(&self) -> ForensicResult<Box<dyn Iterator<Item = KeyEntry> + '_>> {
+    pub fn keys_iter(
+        &self,
+    ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<KeyEntry>> + '_>> {
         self.reg.keys_iter_raw(&self.raw)
     }
     pub fn info(&self) -> ForensicResult<KeyInfo> {
@@ -369,33 +380,39 @@ impl OwnedRegKey {
         let raw = self.reg.open_child_raw(&self.raw, name)?;
         Ok(OwnedRegKey::new(std::sync::Arc::clone(&self.reg), raw))
     }
+    /// Reopens a child listed by [`keys`](OwnedRegKey::keys), by its stored
+    /// name — see [`Registry::open_entry_raw`].
+    pub fn open_entry(&self, entry: &KeyEntry) -> ForensicResult<OwnedRegKey> {
+        let raw = self.reg.open_entry_raw(&self.raw, &entry.name)?;
+        Ok(OwnedRegKey::new(std::sync::Arc::clone(&self.reg), raw))
+    }
     pub fn value(&self, name: &str) -> ForensicResult<RegValue> {
         self.reg.read_raw(&self.raw, name)
     }
-    pub fn values(&self) -> ForensicResult<Vec<(String, RegValue)>> {
+    pub fn values(&self) -> ForensicResult<Vec<(RegString, RegValue)>> {
         self.reg.values_raw(&self.raw)
+    }
+    /// Reads a value by the stored name a [`values`](Self::values) entry
+    /// carries — see [`Registry::read_entry_raw`].
+    pub fn value_of(&self, name: &RegString) -> ForensicResult<RegValue> {
+        self.reg.read_entry_raw(&self.raw, name)
     }
     pub fn keys(&self) -> ForensicResult<Vec<KeyEntry>> {
         self.reg.keys_raw(&self.raw)
     }
-    /// Buffer-reuse counterpart to [`values`](OwnedRegKey::values) — see
-    /// [`Registry::values_raw_into`] for the contract.
-    pub fn values_into(&self, out: &mut Vec<(String, RegValue)>) -> ForensicResult<()> {
-        self.reg.values_raw_into(&self.raw, out)
-    }
-    /// Buffer-reuse counterpart to [`keys`](OwnedRegKey::keys) — see
-    /// [`Registry::keys_raw_into`] for the contract.
-    pub fn keys_into(&self, out: &mut Vec<KeyEntry>) -> ForensicResult<()> {
-        self.reg.keys_raw_into(&self.raw, out)
-    }
     /// Lazy counterpart to [`values`](OwnedRegKey::values) — see
     /// [`Registry::values_iter_raw`] for the laziness contract.
-    pub fn values_iter(&self) -> ForensicResult<Box<dyn Iterator<Item = (String, RegValue)> + '_>> {
+    #[allow(clippy::type_complexity)]
+    pub fn values_iter(
+        &self,
+    ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<(RegString, RegValue)>> + '_>> {
         self.reg.values_iter_raw(&self.raw)
     }
     /// Lazy counterpart to [`keys`](OwnedRegKey::keys) — see
     /// [`Registry::keys_iter_raw`] for the laziness contract.
-    pub fn keys_iter(&self) -> ForensicResult<Box<dyn Iterator<Item = KeyEntry> + '_>> {
+    pub fn keys_iter(
+        &self,
+    ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<KeyEntry>> + '_>> {
         self.reg.keys_iter_raw(&self.raw)
     }
     pub fn info(&self) -> ForensicResult<KeyInfo> {
@@ -434,7 +451,7 @@ pub trait RegistryExt: Registry {
     fn keys_at(&self, path: &str) -> ForensicResult<Vec<KeyEntry>> {
         self.key(path)?.keys()
     }
-    fn values_at(&self, path: &str) -> ForensicResult<Vec<(String, RegValue)>> {
+    fn values_at(&self, path: &str) -> ForensicResult<Vec<(RegString, RegValue)>> {
         self.key(path)?.values()
     }
     /// Expands `*` over user SIDs under `HKEY_USERS` — the most repeated
@@ -454,7 +471,7 @@ pub trait RegistryExt: Registry {
         let mut sids: Vec<String> = hku_key
             .keys()?
             .into_iter()
-            .map(|entry| entry.name)
+            .map(|entry| entry.name.into_string())
             .filter(|name| name.starts_with("S-") && !name.ends_with("_Classes"))
             .collect();
         sids.sort();
@@ -532,7 +549,11 @@ fn expand_key_components<R: Registry + ?Sized>(
             root_key.open(sub)
         };
         match key.and_then(|k| k.keys()) {
-            Ok(keys) => Ok(Some(keys.into_iter().map(|k| k.name).collect())),
+            // Decoded names: the expansion yields path strings, so a key whose stored name
+            // decodes lossily is matched (and reopened) by its decoded text.
+            Ok(keys) => Ok(Some(
+                keys.into_iter().map(|k| k.name.into_string()).collect(),
+            )),
             Err(e) if e.is_registry_not_found() => Ok(None),
             Err(e) => Err(e),
         }
@@ -636,7 +657,7 @@ pub trait RecoverDeleted: Registry {
 
 #[derive(Debug, Clone)]
 pub struct RecoveredKey {
-    pub name: String,
+    pub name: RegString,
     pub last_write: Option<ForensicTimestamp>,
     pub parent_hint: Option<String>,
 }
@@ -644,8 +665,11 @@ pub struct RecoveredKey {
 #[derive(Debug, Clone)]
 pub struct RecoveredValue {
     pub key_hint: Option<String>,
-    pub name: String,
-    pub value: RegValue,
+    pub name: RegString,
+    /// The value's data, or `None` when it can no longer be traced back to
+    /// this value (its data cell was reused or is unreadable). Never a
+    /// placeholder value standing in for data that was not recovered.
+    pub value: Option<RegValue>,
 }
 
 #[cfg(test)]
@@ -682,10 +706,7 @@ mod tests {
             tree.insert(
                 "Software\\Run".to_string(),
                 (
-                    vec![(
-                        "Updater".to_string(),
-                        RegValue::SZ("updater.exe".to_string()),
-                    )],
+                    vec![("Updater".to_string(), RegValue::new_sz("updater.exe"))],
                     vec![],
                 ),
             );
@@ -756,12 +777,16 @@ mod tests {
                     crate::err::ForensicError::other("registry", "value not found".to_string())
                 })
         }
-        fn values_raw(&self, key: &RawKey) -> ForensicResult<Vec<(String, RegValue)>> {
+        fn values_raw(&self, key: &RawKey) -> ForensicResult<Vec<(RegString, RegValue)>> {
             let path = self.path_of(key)?;
             Ok(self
                 .tree
                 .get(&path)
-                .map(|(v, _)| v.clone())
+                .map(|(v, _)| {
+                    v.iter()
+                        .map(|(n, v)| (RegString::from_text(n.as_str()), v.clone()))
+                        .collect()
+                })
                 .unwrap_or_default())
         }
         fn keys_raw(&self, key: &RawKey) -> ForensicResult<Vec<KeyEntry>> {
@@ -772,11 +797,7 @@ mod tests {
                 .map(|(_, children)| {
                     children
                         .iter()
-                        .map(|name| KeyEntry {
-                            name: name.clone(),
-                            last_write: None,
-                            allocated: true,
-                        })
+                        .map(|name| KeyEntry::new(name.as_str(), None, true))
                         .collect()
                 })
                 .unwrap_or_default())
@@ -794,10 +815,15 @@ mod tests {
         fn values_iter_raw<'a>(
             &'a self,
             key: &RawKey,
-        ) -> ForensicResult<Box<dyn Iterator<Item = (String, RegValue)> + 'a>> {
+        ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<(RegString, RegValue)>> + 'a>>
+        {
             let path = self.path_of(key)?;
             Ok(match self.tree.get(&path) {
-                Some((values, _)) => Box::new(values.iter().cloned()),
+                Some((values, _)) => Box::new(
+                    values
+                        .iter()
+                        .map(|(n, v)| Ok((RegString::from_text(n.as_str()), v.clone()))),
+                ),
                 None => Box::new(std::iter::empty()),
             })
         }
@@ -805,14 +831,14 @@ mod tests {
         fn keys_iter_raw<'a>(
             &'a self,
             key: &RawKey,
-        ) -> ForensicResult<Box<dyn Iterator<Item = KeyEntry> + 'a>> {
+        ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<KeyEntry>> + 'a>> {
             let path = self.path_of(key)?;
             Ok(match self.tree.get(&path) {
-                Some((_, children)) => Box::new(children.iter().map(|name| KeyEntry {
-                    name: name.clone(),
-                    last_write: None,
-                    allocated: true,
-                })),
+                Some((_, children)) => Box::new(
+                    children
+                        .iter()
+                        .map(|name| Ok(KeyEntry::new(name.as_str(), None, true))),
+                ),
                 None => Box::new(std::iter::empty()),
             })
         }
@@ -826,7 +852,7 @@ mod tests {
         fn deleted_keys(&self) -> ForensicResult<Vec<Recovered<RecoveredKey>>> {
             Ok(vec![Recovered::new(
                 RecoveredKey {
-                    name: "OldUpdater".to_string(),
+                    name: "OldUpdater".into(),
                     last_write: None,
                     parent_hint: Some("Software\\Run".to_string()),
                 },
@@ -842,8 +868,8 @@ mod tests {
             Ok(vec![Recovered::new(
                 RecoveredValue {
                     key_hint: Some("Software\\Run".to_string()),
-                    name: "Beacon".to_string(),
-                    value: RegValue::SZ("beacon.exe".to_string()),
+                    name: "Beacon".into(),
+                    value: Some(RegValue::new_sz("beacon.exe")),
                 },
                 crate::provenance::Recovery::DeletedMetadata,
                 crate::provenance::Locus::Hive {
@@ -909,7 +935,7 @@ mod tests {
         let run = reg.key("HKLM\\Software\\Run").unwrap();
         assert_eq!(
             run.value("Updater").unwrap(),
-            RegValue::SZ("updater.exe".to_string())
+            RegValue::new_sz("updater.exe")
         );
     }
 
@@ -1013,44 +1039,6 @@ mod tests {
     }
 
     #[test]
-    fn values_into_and_keys_into_default_impl_appends_matching_vec_returning_methods() {
-        let reg = MiniRegistry::new();
-        let key = reg.key("HKLM\\Software").unwrap();
-
-        let expected_values = key.values().unwrap();
-        let expected_keys = key.keys().unwrap();
-
-        let mut values_out = Vec::new();
-        key.values_into(&mut values_out).unwrap();
-        assert_eq!(values_out, expected_values);
-
-        let mut keys_out = Vec::new();
-        key.keys_into(&mut keys_out).unwrap();
-        assert_eq!(keys_out.len(), expected_keys.len());
-        assert_eq!(keys_out[0].name, expected_keys[0].name);
-    }
-
-    #[test]
-    fn values_into_and_keys_into_append_rather_than_clear() {
-        let reg = MiniRegistry::new();
-        let key = reg.key("HKLM\\Software").unwrap();
-
-        let mut values_out = vec![("Sentinel".to_string(), RegValue::DWord(1))];
-        key.values_into(&mut values_out).unwrap();
-        assert_eq!(values_out[0], ("Sentinel".to_string(), RegValue::DWord(1)));
-        assert_eq!(values_out.len(), 1 + key.values().unwrap().len());
-
-        let mut keys_out = vec![KeyEntry {
-            name: "Sentinel".to_string(),
-            last_write: None,
-            allocated: true,
-        }];
-        key.keys_into(&mut keys_out).unwrap();
-        assert_eq!(keys_out[0].name, "Sentinel");
-        assert_eq!(keys_out.len(), 1 + key.keys().unwrap().len());
-    }
-
-    #[test]
     fn values_iter_and_keys_iter_yield_same_entries_as_vec_returning_methods() {
         let reg = MiniRegistry::new();
         let key = reg.key("HKLM\\Software").unwrap();
@@ -1058,10 +1046,10 @@ mod tests {
         let expected_values = key.values().unwrap();
         let expected_keys = key.keys().unwrap();
 
-        let values_via_iter: Vec<_> = key.values_iter().unwrap().collect();
+        let values_via_iter: Vec<_> = key.values_iter().unwrap().map(Result::unwrap).collect();
         assert_eq!(values_via_iter, expected_values);
 
-        let keys_via_iter: Vec<_> = key.keys_iter().unwrap().collect();
+        let keys_via_iter: Vec<_> = key.keys_iter().unwrap().map(Result::unwrap).collect();
         assert_eq!(keys_via_iter.len(), expected_keys.len());
         assert_eq!(keys_via_iter[0].name, expected_keys[0].name);
     }
@@ -1074,11 +1062,10 @@ mod tests {
         // the first `n` entries via `.next()`/`.take(n)` without collecting
         // into a `Vec` first.
         let mut iter = key.values_iter().unwrap();
-        assert_eq!(
-            iter.next(),
-            Some(("InstallDate".to_string(), RegValue::DWord(20240101)))
-        );
-        assert_eq!(iter.next(), None);
+        let (name, value) = iter.next().unwrap().unwrap();
+        assert_eq!(name, "InstallDate");
+        assert_eq!(value, RegValue::DWord(20240101));
+        assert!(iter.next().is_none());
     }
 
     #[test]
@@ -1114,7 +1101,7 @@ mod tests {
         let run = software.open("Run").unwrap();
         assert_eq!(
             run.value("Updater").unwrap(),
-            RegValue::SZ("updater.exe".to_string())
+            RegValue::new_sz("updater.exe")
         );
     }
 

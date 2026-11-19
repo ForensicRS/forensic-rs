@@ -324,7 +324,7 @@ fn set_data(data: &mut ForensicData, value: &RegValue) {
     data.set(REGISTRY_DATA_TYPE, value.value_type().name().into_owned());
     let strings: Option<Vec<Text>> = match value {
         RegValue::SZ(s) | RegValue::ExpandSZ(s) | RegValue::Link(s) => {
-            Some(vec![Text::Owned(s.clone())])
+            Some(vec![Text::Owned(s.to_string())])
         }
         RegValue::MultiSZ(list) => Some(list.iter().map(|s| Text::Owned(s.clone())).collect()),
         RegValue::DWord(v) | RegValue::DWordBigEndian(v) => Some(vec![Text::Owned(v.to_string())]),

@@ -140,7 +140,8 @@ impl ParserDescriptor {
             return out;
         }
         for (name, value) in record.iter() {
-            if name == crate::dictionary::ARTIFACT_HOST || name == crate::dictionary::ARTIFACT_NAME {
+            if name == crate::dictionary::ARTIFACT_HOST || name == crate::dictionary::ARTIFACT_NAME
+            {
                 continue;
             }
             match self.fields.iter().find(|spec| spec.covers(name)) {
@@ -156,7 +157,9 @@ impl ParserDescriptor {
             }
         }
         for spec in self.fields.iter() {
-            if spec.presence == Presence::Required && !spec.prefix && !record.contains_key(spec.name)
+            if spec.presence == Presence::Required
+                && !spec.prefix
+                && !record.contains_key(spec.name)
             {
                 out.push(FieldViolation::MissingRequired {
                     name: spec.name.to_string(),

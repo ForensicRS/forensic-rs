@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `utils::testing::{registry_walk, assert_registry_walk}`: a backend-independent check over any `Registry` — every listed key and value reopens and reads back by its stored name, and the lazy and `Vec` enumerations agree. `dictionary::REGISTRY_VALUE_RAW` (`registry.value_raw`, a ForensicRS extension) for a value name's bytes when its decode is lossy.
 - Declared output fields: `ParserDescriptor::fields`/`with_fields` with `FieldSpec` (`required`, `optional`, `family` for dynamic names), `FieldType`, `Presence`, and `ParserDescriptor::field_violations`. `utils::testing::assert_records_conform` fails a test on an undeclared field, a wrong type or a missing required field; `draft_field_specs` prints a starting declaration from observed records. `core.registry_collector` and `core.container_inventory` declare theirs.
 - `Field::Bool` and `Field::Bytes`, `From<Vec<u8>>`/`From<&[u8]>`, `TryInto<bool>`/`TryInto<&[u8]>`, `ForensicData::{field_as_bool, field_as_bytes}` and `field::to_hex`. `Bytes` serializes as a lowercase hex string; `ForensicValue::{Bool, Binary}` now convert to and from them (`Binary` became `Null` before).
 - `err::ErrorKind` and `ForensicError::kind()`: what a caller should do about an error
@@ -46,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `Registry::{values_iter_raw, keys_iter_raw}` yield `ForensicResult` items: one unreadable entry is an `Err` item and the enumeration goes on, where backends used to end it or drop the entry. New `Registry::{open_entry_raw, read_entry_raw}` and `RegKey::{open_entry, value_of}` reopen what a listing returned by its stored name. `KeyEntry` is `#[non_exhaustive]` (`KeyEntry::new`). `RecoveredValue.value` is `Option<RegValue>`: `None` when the data could not be traced back, instead of a placeholder.
+- **Registry names and strings keep their stored bytes.** `RegString` holds the bytes as read, their encoding (UTF-16LE, Latin-1, UTF-8) and the decoded text, and says when the text is lossy; `RegMultiString` does the same for REG_MULTI_SZ. `KeyEntry.name`, value names (`values_raw`, `values_iter_raw`), `RecoveredKey/RecoveredValue.name` and `RegValue::{SZ, ExpandSZ, Link, MultiSZ}` carry them. Both deref to their text and compare with `&str`, so `as_str()`, `TryFrom<RegValue> for String` and `new_sz` callers are unchanged; `RegValue::raw_bytes` is the stored data. Build values with `RegValue::{new_sz, new_expand_sz, new_multi_sz}` or `.into()`.
 - `EventRecord::into_forensic_data(host, provenance)` takes the run's host (it wrote an empty one) and classifies the channel with the new `WindowsEvents::from_channel`, which knows the Sysmon and PowerShell channels.
 - **`Artifact` is an open name, not a closed enum.** It is a newtype over the `::`-separated string records already carried in `artifact.name` (`"Windows::Registry::ShellBags"`), compared, ordered and hashed by that string. `WindowsArtifacts`, `RegistryArtifacts`, `WindowsEvents`, `LinuxArtifacts`, `MacArtifacts`, `CommonArtifact`, `WebBrowsingArtifact` and `OtherOS` stay as the well-known names and convert with `.into()`/`Artifact::from` to exactly the strings they displayed as before, so `artifact.name` output is unchanged. A crate names an artifact of its own with `Artifact::from_static`/`Artifact::new`, with no change to forensic-rs. `Artifact::parse` checks the shape; `Artifact::UNKNOWN` replaces `Artifact::Unknown`; `platform()` and `is_under()` replace matching on the old variants. Porting: `Artifact::Windows(x)` → `Artifact::from(x)` (likewise `Linux`/`MacOs`/`Common`/`Other`); a pattern match becomes an equality or `is_under` test.
 - **`ForensicData` no longer implements `Serialize`/`Deserialize`.** The impl silently dropped provenance, anomalies and confidence. `ForensicData::fields_only()` returns a serializable `FieldsOnly` view that says so in its name; `ProvenanceJsonlSink`, `JsonlTimelineSink` and `Finding`'s `related_data` use it. The field-map JSON is unchanged.
@@ -72,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `RegValueRef`, `RegMultiSzRef`, `RegistryBuffer`, `RegValue::{serialized_size, write_into, write_into_ref}`, `RegValueType::parse_bytes`, `Registry::{values_raw_into, keys_raw_into}` and `RegKey/OwnedRegKey::{values_into, keys_into}` (no users outside core; they modelled strings as UTF-8).
 - `artifact::artifact_from_str` (use `Artifact::parse`/`Artifact::new`).
 - `logging::{Logger, Message, initialize_logger, testing_logger_dummy, enabled_level}`, the
   `channel` module, and `context::{initialize_context, context, set_artifact, set_tenant,
