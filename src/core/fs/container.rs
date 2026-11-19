@@ -306,9 +306,9 @@ impl ContainerFs {
 }
 
 fn unsupported(capability: &str, path: &FPath) -> ForensicError {
-    ForensicError::other(
-        "ContainerFs",
-        format!("the filesystem that holds '{path}' has no {capability} support"),
+    ForensicError::unsupported(
+        format!("{capability} support"),
+        format!("the filesystem that holds '{path}'"),
     )
 }
 

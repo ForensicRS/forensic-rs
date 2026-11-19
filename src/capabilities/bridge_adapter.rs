@@ -49,7 +49,7 @@ impl ResourceProvider for BridgeResourceProvider {
         let provider = self.inner.lock().map_err(|_| bridge_operation_error())?;
         let (entries, _) = provider
             .children(path, 0, u64::MAX, cancellation)
-            .map_err(|_| bridge_operation_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "bridge resource"))?;
         ensure_not_cancelled(cancellation)?;
         Ok(entries
             .into_iter()
@@ -78,7 +78,7 @@ impl ResourceProvider for BridgeResourceProvider {
         let provider = self.inner.lock().map_err(|_| bridge_operation_error())?;
         let value = provider
             .read(path, cancellation)
-            .map_err(|_| bridge_operation_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "bridge resource"))?;
         ensure_not_cancelled(cancellation)?;
         Ok(ResourceContent::Structured {
             value: bridge_value(value),
@@ -95,7 +95,7 @@ impl ResourceProvider for BridgeResourceProvider {
         let provider = self.inner.lock().map_err(|_| bridge_operation_error())?;
         let metadata = provider
             .metadata(path, cancellation)
-            .map_err(|_| bridge_operation_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "bridge resource"))?;
         ensure_not_cancelled(cancellation)?;
         let size = metadata.get("size").and_then(|value| match value {
             BridgeValue::U64(size) => Some(*size),
@@ -121,7 +121,7 @@ impl ResourceProvider for BridgeResourceProvider {
         let provider = self.inner.lock().map_err(|_| bridge_operation_error())?;
         let actions = provider
             .actions(path, cancellation)
-            .map_err(|_| bridge_operation_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "bridge resource"))?;
         ensure_not_cancelled(cancellation)?;
         Ok(actions)
     }

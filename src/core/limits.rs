@@ -73,10 +73,28 @@ impl Default for Limits {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitExceeded {
-    NestingDepth { at: u32, max: u32 },
-    ExpandedBytes { would_total: u64, max: u64 },
-    EntriesPerContainer { at: u64, max: u64 },
-    ExpansionRatio { observed: u32, max: u32 },
+    NestingDepth {
+        at: u32,
+        max: u32,
+    },
+    ExpandedBytes {
+        would_total: u64,
+        max: u64,
+    },
+    EntriesPerContainer {
+        at: u64,
+        max: u64,
+    },
+    ExpansionRatio {
+        observed: u32,
+        max: u32,
+    },
+    /// Content that must be held in memory is larger than the in-memory
+    /// materialization budget. `at` is the size seen (declared or read so far).
+    MaterializedBytes {
+        at: u64,
+        max: u64,
+    },
 }
 
 impl std::fmt::Display for LimitExceeded {
@@ -94,6 +112,12 @@ impl std::fmt::Display for LimitExceeded {
             }
             LimitExceeded::ExpansionRatio { observed, max } => {
                 write!(f, "expansion ratio {observed}:1 exceeds limit {max}:1")
+            }
+            LimitExceeded::MaterializedBytes { at, max } => {
+                write!(
+                    f,
+                    "{at} bytes exceed the in-memory materialization limit of {max}"
+                )
             }
         }
     }
@@ -180,12 +204,12 @@ impl SpillStore for MemorySpillStore {
     ) -> ForensicResult<Box<dyn VirtualFile>> {
         if let Some(hint) = size_hint {
             if hint as usize > self.limit {
-                return Err(ForensicError::other(
+                return Err(ForensicError::limit_exceeded(
                     "MemorySpillStore",
-                    format!(
-                        "refusing to materialize {hint} bytes in memory (limit {})",
-                        self.limit
-                    ),
+                    LimitExceeded::MaterializedBytes {
+                        at: hint,
+                        max: self.limit as u64,
+                    },
                 ));
             }
         }
@@ -194,20 +218,20 @@ impl SpillStore for MemorySpillStore {
         let mut buf = Vec::with_capacity(size_hint.unwrap_or(0).min(self.limit as u64) as usize);
         let mut chunk = [0u8; 64 * 1024];
         loop {
-            let n = src
-                .read(&mut chunk)
-                .map_err(|e| ForensicError::other("MemorySpillStore", e.to_string()))?;
+            let n = src.read(&mut chunk).map_err(|e| {
+                ForensicError::io_error_with_source(e, "MemorySpillStore: reading content")
+            })?;
             if n == 0 {
                 break;
             }
             buf.extend_from_slice(&chunk[..n]);
             if buf.len() > self.limit {
-                return Err(ForensicError::other(
+                return Err(ForensicError::limit_exceeded(
                     "MemorySpillStore",
-                    format!(
-                        "content exceeds in-memory materialization limit ({} bytes)",
-                        self.limit
-                    ),
+                    LimitExceeded::MaterializedBytes {
+                        at: buf.len() as u64,
+                        max: self.limit as u64,
+                    },
                 ));
             }
         }

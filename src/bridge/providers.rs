@@ -96,7 +96,7 @@ impl ResourceProvider for RegistryProvider {
     ) -> CapabilityResult<Vec<ResourceEntry>> {
         ensure_resource_not_cancelled(cancellation)?;
         let (entries, _) = ForensicProvider::children(self, path, 0, u64::MAX, cancellation)
-            .map_err(|_| registry_capability_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "registry resource"))?;
         ensure_resource_not_cancelled(cancellation)?;
         Ok(entries
             .into_iter()
@@ -119,7 +119,7 @@ impl ResourceProvider for RegistryProvider {
     ) -> CapabilityResult<ResourceContent> {
         ensure_resource_not_cancelled(cancellation)?;
         let value = ForensicProvider::read(self, path, cancellation)
-            .map_err(|_| registry_capability_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "registry resource"))?;
         ensure_resource_not_cancelled(cancellation)?;
         Ok(ResourceContent::Structured {
             value: capability_value_from_bridge(value),
@@ -134,7 +134,7 @@ impl ResourceProvider for RegistryProvider {
     ) -> CapabilityResult<ResourceMetadata> {
         ensure_resource_not_cancelled(cancellation)?;
         let values = ForensicProvider::metadata(self, path, cancellation)
-            .map_err(|_| registry_capability_error())?
+            .map_err(|e| CapabilityError::from_forensic(&e, "registry resource"))?
             .into_iter()
             .map(|(name, value)| (name, capability_value_from_bridge(value)))
             .collect();
@@ -152,15 +152,9 @@ impl ResourceProvider for RegistryProvider {
         cancellation: &CancellationToken,
     ) -> CapabilityResult<Vec<String>> {
         ensure_resource_not_cancelled(cancellation)?;
-        ForensicProvider::actions(self, path, cancellation).map_err(|_| registry_capability_error())
+        ForensicProvider::actions(self, path, cancellation)
+            .map_err(|e| CapabilityError::from_forensic(&e, "registry resource"))
     }
-}
-
-fn registry_capability_error() -> CapabilityError {
-    CapabilityError::new(
-        CapabilityErrorKind::Internal,
-        "registry resource operation failed",
-    )
 }
 
 impl ForensicProvider for RegistryProvider {
@@ -474,7 +468,7 @@ impl ResourceProvider for VfsProvider {
         let entries = self
             .inner
             .read_dir(FPath::new(directory))
-            .map_err(|_| vfs_capability_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "filesystem resource"))?;
         let mut resources = Vec::new();
         for entry in entries {
             if cancellation.is_cancelled() {
@@ -483,7 +477,8 @@ impl ResourceProvider for VfsProvider {
                     "operation cancelled",
                 ));
             }
-            let entry = entry.map_err(|_| vfs_capability_error())?;
+            let entry =
+                entry.map_err(|e| CapabilityError::from_forensic(&e, "filesystem resource"))?;
             let kind = match entry.file_type {
                 VFileType::Directory => ResourceKind::Container,
                 _ => ResourceKind::Leaf,
@@ -514,7 +509,7 @@ impl ResourceProvider for VfsProvider {
         let data = self
             .inner
             .read_all(FPath::new(path))
-            .map_err(|_| vfs_capability_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "filesystem resource"))?;
         match String::from_utf8(data) {
             Ok(text) => Ok(ResourceContent::Text {
                 text,
@@ -541,7 +536,7 @@ impl ResourceProvider for VfsProvider {
         let metadata = self
             .inner
             .metadata(FPath::new(path))
-            .map_err(|_| vfs_capability_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "filesystem resource"))?;
         let mut values = BTreeMap::new();
         values.insert(
             Text::Borrowed("created"),
@@ -604,15 +599,9 @@ impl ResourceProvider for VfsProvider {
                 "operation cancelled",
             ));
         }
-        ForensicProvider::actions(self, path, cancellation).map_err(|_| vfs_capability_error())
+        ForensicProvider::actions(self, path, cancellation)
+            .map_err(|e| CapabilityError::from_forensic(&e, "filesystem resource"))
     }
-}
-
-fn vfs_capability_error() -> CapabilityError {
-    CapabilityError::new(
-        CapabilityErrorKind::Internal,
-        "filesystem resource operation failed",
-    )
 }
 
 impl ForensicProvider for VfsProvider {
@@ -796,7 +785,7 @@ impl ResourceProvider for EventLogProvider {
     ) -> CapabilityResult<Vec<ResourceEntry>> {
         ensure_resource_not_cancelled(cancellation)?;
         let (entries, _) = ForensicProvider::children(self, path, 0, u64::MAX, cancellation)
-            .map_err(|_| event_log_capability_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "event log resource"))?;
         ensure_resource_not_cancelled(cancellation)?;
         Ok(entries
             .into_iter()
@@ -819,7 +808,7 @@ impl ResourceProvider for EventLogProvider {
     ) -> CapabilityResult<ResourceContent> {
         ensure_resource_not_cancelled(cancellation)?;
         let value = ForensicProvider::read(self, path, cancellation)
-            .map_err(|_| event_log_capability_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "event log resource"))?;
         ensure_resource_not_cancelled(cancellation)?;
         Ok(ResourceContent::Structured {
             value: capability_value_from_bridge(value),
@@ -834,7 +823,7 @@ impl ResourceProvider for EventLogProvider {
     ) -> CapabilityResult<ResourceMetadata> {
         ensure_resource_not_cancelled(cancellation)?;
         let values = ForensicProvider::metadata(self, path, cancellation)
-            .map_err(|_| event_log_capability_error())?
+            .map_err(|e| CapabilityError::from_forensic(&e, "event log resource"))?
             .into_iter()
             .map(|(name, value)| (name, capability_value_from_bridge(value)))
             .collect();
@@ -845,13 +834,6 @@ impl ResourceProvider for EventLogProvider {
             values,
         })
     }
-}
-
-fn event_log_capability_error() -> CapabilityError {
-    CapabilityError::new(
-        CapabilityErrorKind::Internal,
-        "event log resource operation failed",
-    )
 }
 
 impl ForensicProvider for EventLogProvider {
@@ -1033,7 +1015,7 @@ impl ResourceProvider for DatabaseProvider {
     ) -> CapabilityResult<Vec<ResourceEntry>> {
         ensure_resource_not_cancelled(cancellation)?;
         let (entries, _) = ForensicProvider::children(self, path, 0, u64::MAX, cancellation)
-            .map_err(|_| database_capability_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "database resource"))?;
         ensure_resource_not_cancelled(cancellation)?;
         Ok(entries
             .into_iter()
@@ -1056,7 +1038,7 @@ impl ResourceProvider for DatabaseProvider {
     ) -> CapabilityResult<ResourceContent> {
         ensure_resource_not_cancelled(cancellation)?;
         let value = ForensicProvider::read(self, path, cancellation)
-            .map_err(|_| database_capability_error())?;
+            .map_err(|e| CapabilityError::from_forensic(&e, "database resource"))?;
         ensure_resource_not_cancelled(cancellation)?;
         Ok(ResourceContent::Structured {
             value: capability_value_from_bridge(value),
@@ -1071,7 +1053,7 @@ impl ResourceProvider for DatabaseProvider {
     ) -> CapabilityResult<ResourceMetadata> {
         ensure_resource_not_cancelled(cancellation)?;
         let values = ForensicProvider::metadata(self, path, cancellation)
-            .map_err(|_| database_capability_error())?
+            .map_err(|e| CapabilityError::from_forensic(&e, "database resource"))?
             .into_iter()
             .map(|(name, value)| (name, capability_value_from_bridge(value)))
             .collect();
@@ -1082,13 +1064,6 @@ impl ResourceProvider for DatabaseProvider {
             values,
         })
     }
-}
-
-fn database_capability_error() -> CapabilityError {
-    CapabilityError::new(
-        CapabilityErrorKind::Internal,
-        "database resource operation failed",
-    )
 }
 
 impl ForensicProvider for DatabaseProvider {
@@ -1427,6 +1402,24 @@ mod registry_tests {
             ForensicProvider::actions(&provider, &nested_virtual_path, &cancel).unwrap(),
             vec!["registry.explain_child".to_string()]
         );
+    }
+
+    #[test]
+    fn missing_resources_are_not_found_not_internal() {
+        let cancellation = CancellationToken::new();
+        let registry = RegistryProvider::new(Arc::new(TestingRegistry::new()));
+        let err = ResourceProvider::children(&registry, r"HKLM\NoSuchKey", &cancellation)
+            .expect_err("a missing key is an error");
+        assert_eq!(err.kind, CapabilityErrorKind::NotFound);
+        // The backend's own message (with the evidence path) is not leaked.
+        assert!(!err.message.contains("NoSuchKey"), "{}", err.message);
+
+        let vfs = VfsProvider::new(Arc::new(
+            crate::utils::testing::InMemoryVirtualFileSystem::new(),
+        ));
+        let err = ResourceProvider::read(&vfs, "C:/no/such/file", &cancellation)
+            .expect_err("a missing file is an error");
+        assert_eq!(err.kind, CapabilityErrorKind::NotFound);
     }
 
     #[test]

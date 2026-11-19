@@ -220,6 +220,31 @@ impl CapabilityError {
     pub fn not_found() -> Self {
         Self::new(CapabilityErrorKind::NotFound, "capability not found")
     }
+
+    /// Maps a backend [`ForensicError`](crate::err::ForensicError) onto a
+    /// protocol-facing error by its [`ErrorKind`](crate::err::ErrorKind).
+    ///
+    /// The message names only `what` and the kind, never the backend's own
+    /// message: those carry evidence paths and offsets a requester may not
+    /// be authorized to see.
+    pub fn from_forensic(error: &crate::err::ForensicError, what: &str) -> Self {
+        use crate::err::ErrorKind;
+        let kind = match error.kind() {
+            ErrorKind::NotFound => CapabilityErrorKind::NotFound,
+            ErrorKind::Cancelled => CapabilityErrorKind::Cancelled,
+            ErrorKind::Denied => CapabilityErrorKind::AccessDenied,
+            ErrorKind::Unsupported | ErrorKind::LimitExceeded => CapabilityErrorKind::Unavailable,
+            _ => CapabilityErrorKind::Internal,
+        };
+        let message = match kind {
+            CapabilityErrorKind::NotFound => format!("{what} not found"),
+            CapabilityErrorKind::Cancelled => "operation cancelled".to_string(),
+            CapabilityErrorKind::AccessDenied => format!("{what}: access denied"),
+            CapabilityErrorKind::Unavailable => format!("{what} unavailable: {}", error.kind()),
+            _ => format!("{what} operation failed"),
+        };
+        Self::new(kind, message)
+    }
 }
 
 impl std::fmt::Display for CapabilityError {

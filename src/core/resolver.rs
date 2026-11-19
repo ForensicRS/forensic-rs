@@ -268,21 +268,17 @@ impl MountResolver {
             }
         }
         if cancellation.is_cancelled() {
-            return Err(ForensicError::other(
-                "MountResolver",
-                "cancelled".to_string(),
-            ));
+            return Err(ForensicError::cancelled("MountResolver"));
         }
 
         let depth = locator.depth();
         if depth > self.limits.max_nesting_depth {
-            return Err(ForensicError::other(
+            return Err(ForensicError::limit_exceeded(
                 "MountResolver",
                 LimitExceeded::NestingDepth {
                     at: depth,
                     max: self.limits.max_nesting_depth,
-                }
-                .to_string(),
+                },
             ));
         }
 
@@ -356,13 +352,12 @@ impl MountResolver {
         if expands && !already_charged {
             let would_total = self.expanded_bytes.load(Ordering::Relaxed) + size;
             if would_total > self.limits.max_expanded_bytes {
-                return Err(ForensicError::other(
+                return Err(ForensicError::limit_exceeded(
                     "MountResolver",
                     LimitExceeded::ExpandedBytes {
                         would_total,
                         max: self.limits.max_expanded_bytes,
-                    }
-                    .to_string(),
+                    },
                 ));
             }
             let root_key = locator.segments().first().cloned();
@@ -372,13 +367,12 @@ impl MountResolver {
             };
             let ratio = would_total / root;
             if ratio > self.limits.max_expansion_ratio as u64 {
-                return Err(ForensicError::other(
+                return Err(ForensicError::limit_exceeded(
                     "MountResolver",
                     LimitExceeded::ExpansionRatio {
                         observed: ratio.min(u32::MAX as u64) as u32,
                         max: self.limits.max_expansion_ratio,
-                    }
-                    .to_string(),
+                    },
                 ));
             }
 
@@ -447,10 +441,7 @@ impl MountResolver {
         let mut buf = vec![0u8; 64 << 10];
         loop {
             if cancellation.is_cancelled() {
-                return Err(ForensicError::other(
-                    "MountResolver",
-                    "cancelled".to_string(),
-                ));
+                return Err(ForensicError::cancelled("MountResolver"));
             }
             let n = match file.read(&mut buf) {
                 Ok(0) => break,

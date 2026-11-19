@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `err::ErrorKind` and `ForensicError::kind()`: what a caller should do about an error
+  (`NotFound`, `Unsupported`, `Corrupt`, `Io`, `LimitExceeded`, `Cancelled`, `Denied`, `Other`),
+  independent of the subsystem, looking through `with_path`/`with_offset` context.
+  `ForensicError::is_not_found()` is the general "expected absence" test.
+- `ForensicError::{Cancelled, LimitExceeded, Unsupported}` and their constructors
+  (`cancelled`, `limit_exceeded`, `unsupported`), plus `ForensicError::limit()`. Cancellation and
+  `Limits` budgets were `Other` errors with a message string; they are now typed.
+  `LimitExceeded::MaterializedBytes` covers `MemorySpillStore`.
+- `CapabilityError::from_forensic(error, what)`: maps a backend error to a capability error kind
+  by `ErrorKind` (a missing key or file is `NotFound`, no longer `Internal`), without leaking the
+  backend's message.
+
 - Artifact locations (`src/catalog/`), in the ForensicArtifacts definition vocabulary:
   `ArtifactSource`, `ArtifactDefinition`, `SourceEntry`, `Os`, `Separator`,
   `RegistryValueRef`, the `ArtifactCatalog` trait and `SliceCatalog` (buildable as a `static`).
@@ -31,6 +43,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `RegValueType::name()` (`REG_SZ`, ...).
 
 ### Changed
+
+- `RegistryError::{KeyNotFound, ValueNotFound}.key` is `Option<PredefinedHive>`: a live backend
+  opening below a non-root handle does not know the hive, and must not name one.
+  `ForensicError::registry_key_not_found`/`registry_value_not_found` take
+  `impl Into<Option<PredefinedHive>>`, so existing calls compile unchanged.
+- Fixed the `registry_key_not_found!`, `registry_value_not_found!` and `missing_data!` macros
+  (wrong arity or argument type; they could not have compiled when used) and
+  `ensure_max_length!`, which only accepted literals.
+
+### Removed
+
+- The deprecated `ForensicError::{bad_format_str, bad_format_string, missing_str,
+  missing_string}` (marked `since = "0.15.0"`, unused).
 
 - `TestingRegistry` matches key and value names case-insensitively, as Windows does, and treats a
   hive's long and short names as one tree (`HKEY_USERS\...` and `HKU\...`). Re-adding a key or

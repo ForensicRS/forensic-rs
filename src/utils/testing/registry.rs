@@ -546,7 +546,7 @@ mod new_registry_trait_tests {
         let reg = TestingRegistry::new();
         match reg.key(r"HKLM\Does\Not\Exist") {
             Err(ForensicError::Registry(RegistryError::KeyNotFound { key, key_path })) => {
-                assert_eq!(key, PredefinedHive::LocalMachine);
+                assert_eq!(key, Some(PredefinedHive::LocalMachine));
                 assert_eq!(key_path.as_deref(), Some(r"Does\Not\Exist"));
             }
             other => panic!("expected KeyNotFound, got {other:?}"),

@@ -143,16 +143,13 @@ impl FormatFactory for SplitRawFactory {
         let mut next = 2u64;
         while let Some(name) = siblings.get(&next) {
             if ctx.is_cancelled() {
-                return Err(ForensicError::other(
-                    "SplitRawFactory",
-                    "cancelled".to_string(),
-                ));
+                return Err(ForensicError::cancelled("SplitRawFactory"));
             }
             let max = ctx.limits().max_entries_per_container;
             if next > max {
-                return Err(ForensicError::other(
+                return Err(ForensicError::limit_exceeded(
                     "SplitRawFactory",
-                    LimitExceeded::EntriesPerContainer { at: next, max }.to_string(),
+                    LimitExceeded::EntriesPerContainer { at: next, max },
                 ));
             }
             let locator = ctx.sibling_locator(name).ok_or_else(|| {

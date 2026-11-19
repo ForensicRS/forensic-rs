@@ -205,12 +205,12 @@ macro_rules! ensure_min_length {
 /// ```
 #[macro_export]
 macro_rules! ensure_max_length {
-    ($max_length:literal, $length:literal, $operation:literal) => {
+    ($max_length:expr, $length:expr, $operation:literal) => {
         if ($length as usize) >= ($max_length as usize) {
             return Err($crate::err::ForensicError::too_big(
                 $operation,
-                $length,
-                $max_length,
+                $length as u64,
+                $max_length as u64,
             ));
         }
     };
@@ -248,28 +248,96 @@ macro_rules! invalid_offset {
 #[macro_export]
 macro_rules! missing_data {
     ($data_type:literal, $context:literal) => {
-        $crate::err::ForensicError::missing_data($data_type, $context)
+        $crate::err::ForensicError::missing_data(
+            $data_type,
+            $crate::prelude::CompactString::const_new($context),
+        )
+    };
+    ($data_type:literal, $fmt:literal, $($arg:tt)+) => {
+        $crate::err::ForensicError::missing_data(
+            $data_type,
+            $crate::prelude::CompactString::from(std::format!($fmt, $($arg)+)),
+        )
     };
 }
 
-// Macro for registry errors
+/// `registry_key_not_found!(hive)` or `registry_key_not_found!(hive, key_path)`.
 #[macro_export]
 macro_rules! registry_key_not_found {
-    ($key_path:expr) => {
-        $crate::err::ForensicError::registry_key_not_found($key_path)
+    ($hive:expr) => {
+        $crate::err::ForensicError::registry_key_not_found($hive, None)
+    };
+    ($hive:expr, $key_path:expr) => {
+        $crate::err::ForensicError::registry_key_not_found(
+            $hive,
+            Some($crate::prelude::CompactString::from($key_path)),
+        )
     };
 }
 
+/// `registry_value_not_found!(hive, key_path, value_name)`.
 #[macro_export]
 macro_rules! registry_value_not_found {
-    ($key_path:expr, $value_name:expr) => {
-        $crate::err::ForensicError::registry_value_not_found($key_path, $value_name)
+    ($hive:expr, $key_path:expr, $value_name:expr) => {
+        $crate::err::ForensicError::registry_value_not_found(
+            $hive,
+            Some($crate::prelude::CompactString::from($key_path)),
+            $value_name,
+        )
     };
 }
 
 use compact_str::CompactString;
 
+use crate::core::limits::LimitExceeded;
 use crate::traits::registry::PredefinedHive;
+
+/// What a caller should *do* about a [`ForensicError`], independent of which
+/// subsystem raised it. Get it with [`ForensicError::kind`], which looks
+/// through [`ForensicError::Contextualized`] wrappers.
+///
+/// The distinction forensic code needs most is [`ErrorKind::NotFound`]
+/// (an expected absence: the key, value, file or record is just not there)
+/// versus everything else (the read itself failed). Keep the two apart:
+/// absence is usually not reported, a failure always is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum ErrorKind {
+    /// The requested key, value, path or data does not exist.
+    NotFound,
+    /// Recognized, but this build or backend cannot handle it.
+    Unsupported,
+    /// The evidence is malformed: truncated, bad magic, inconsistent
+    /// structure, an out-of-range timestamp, a failed decompression.
+    Corrupt,
+    /// An I/O failure reading the evidence.
+    Io,
+    /// A resource budget (nesting depth, expanded bytes, entry count,
+    /// expansion ratio, in-memory size) was exceeded.
+    LimitExceeded,
+    /// The operation was cancelled.
+    Cancelled,
+    /// Access was refused by the OS or by an access policy.
+    Denied,
+    /// Anything else: type conversions, invalid handles, uncategorized
+    /// [`ForensicError::Other`] errors.
+    Other,
+}
+
+impl std::fmt::Display for ErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ErrorKind::NotFound => "not found",
+            ErrorKind::Unsupported => "unsupported",
+            ErrorKind::Corrupt => "corrupt",
+            ErrorKind::Io => "io",
+            ErrorKind::LimitExceeded => "limit exceeded",
+            ErrorKind::Cancelled => "cancelled",
+            ErrorKind::Denied => "denied",
+            ErrorKind::Other => "other",
+        })
+    }
+}
 
 /// The main error type for forensic artifact parsing operations.
 ///
@@ -411,6 +479,35 @@ pub enum ForensicError {
         category: &'static str,
         /// Human-readable error message
         message: String,
+    },
+
+    /// The operation was cancelled through a
+    /// [`CancellationToken`](crate::bridge::CancellationToken) before it
+    /// finished. Not a failure of the evidence or of the code.
+    Cancelled {
+        /// The component that observed the cancellation (`"MountResolver"`, ...).
+        operation: &'static str,
+    },
+
+    /// A resource budget from [`Limits`](crate::core::limits::Limits) was hit
+    /// while expanding hostile or oversized evidence. Reportable: a zip bomb
+    /// in a collection is itself an observation.
+    LimitExceeded {
+        /// The component that enforced the limit.
+        operation: &'static str,
+        /// Which budget was exceeded, with the observed and allowed values.
+        limit: LimitExceeded,
+    },
+
+    /// The input is recognized, but this build or backend cannot handle it
+    /// (a compression codec compiled out, a format version or registry
+    /// feature not implemented, a capability the backend lacks). Distinct
+    /// from [`ErrorKind::Corrupt`]: the evidence is not known to be wrong.
+    Unsupported {
+        /// What is not supported (`"lz4 journal payload"`, `"REG_LINK"`).
+        feature: CompactString,
+        /// Where it was encountered.
+        context: CompactString,
     },
 
     /// Wraps another error with filesystem path and/or byte-offset context,
@@ -940,8 +1037,9 @@ pub enum RegistryError {
     ///
     /// Used when attempting to access a registry key that doesn't exist.
     KeyNotFound {
-        /// The registry hive key (e.g., HKEY_LOCAL_MACHINE)
-        key: PredefinedHive,
+        /// The registry hive key (e.g., HKEY_LOCAL_MACHINE), when the backend
+        /// knows it. A live backend opening below a non-root handle does not.
+        key: Option<PredefinedHive>,
         /// Optional sub-path within the hive
         key_path: Option<CompactString>,
     },
@@ -950,8 +1048,8 @@ pub enum RegistryError {
     ///
     /// Used when attempting to access a registry value that doesn't exist.
     ValueNotFound {
-        /// The registry hive key where the value was expected
-        key: PredefinedHive,
+        /// The registry hive key where the value was expected, when known.
+        key: Option<PredefinedHive>,
         /// Optional sub-path within the hive  
         key_path: Option<CompactString>,
         /// Name of the value that was not found
@@ -1000,21 +1098,34 @@ impl<T> From<RegistryError> for ForensicResult<T> {
     }
 }
 
+fn write_registry_location(
+    f: &mut std::fmt::Formatter<'_>,
+    key: &Option<PredefinedHive>,
+    key_path: &Option<CompactString>,
+) -> std::fmt::Result {
+    match (key, key_path) {
+        (Some(key), Some(path)) => write!(f, "{key}\\{path}"),
+        (Some(key), None) => write!(f, "{key}"),
+        (None, Some(path)) => write!(f, "{path}"),
+        (None, None) => write!(f, "<unknown key>"),
+    }
+}
+
 impl std::fmt::Display for RegistryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RegistryError::KeyNotFound { key, key_path } => match key_path {
-                Some(v) => write!(f, "Registry key not found: {}\\{}", key, v),
-                None => write!(f, "Registry key not found: {}", key),
-            },
+            RegistryError::KeyNotFound { key, key_path } => {
+                write!(f, "Registry key not found: ")?;
+                write_registry_location(f, key, key_path)
+            }
             RegistryError::ValueNotFound {
                 key,
                 key_path,
                 value_name,
-            } => match key_path {
-                Some(v) => write!(f, "Registry value {} not found: {}\\{}", value_name, key, v),
-                None => write!(f, "Registry value {} not found: {}", value_name, key),
-            },
+            } => {
+                write!(f, "Registry value {} not found: ", value_name)?;
+                write_registry_location(f, key, key_path)
+            }
             RegistryError::InvalidValueType { expected, found } => {
                 write!(
                     f,
@@ -1730,8 +1841,14 @@ impl ForensicError {
     ///     Err(ForensicError::registry_key_not_found(hive, Some(path.into())))
     /// }
     /// ```
-    pub fn registry_key_not_found(key: PredefinedHive, key_path: Option<CompactString>) -> Self {
-        Self::Registry(RegistryError::KeyNotFound { key, key_path })
+    pub fn registry_key_not_found(
+        key: impl Into<Option<PredefinedHive>>,
+        key_path: Option<CompactString>,
+    ) -> Self {
+        Self::Registry(RegistryError::KeyNotFound {
+            key: key.into(),
+            key_path,
+        })
     }
 
     /// Creates a registry value not found error
@@ -1757,12 +1874,12 @@ impl ForensicError {
     /// }
     /// ```
     pub fn registry_value_not_found(
-        key: PredefinedHive,
+        key: impl Into<Option<PredefinedHive>>,
         key_path: Option<CompactString>,
         value_name: impl Into<CompactString>,
     ) -> Self {
         Self::Registry(RegistryError::ValueNotFound {
-            key,
+            key: key.into(),
             key_path,
             value_name: value_name.into(),
         })
@@ -1791,6 +1908,86 @@ impl ForensicError {
             Self::Io { kind, .. } => *kind == std::io::ErrorKind::NotFound,
             Self::Contextualized { inner, .. } => inner.is_path_not_found(),
             _ => false,
+        }
+    }
+
+    /// `true` when this is an expected absence of any kind (registry key or
+    /// value, path, missing data), looking through `Contextualized`. Use it
+    /// to tell "not there" from "failed to read"; see [`ErrorKind`].
+    pub fn is_not_found(&self) -> bool {
+        self.kind() == ErrorKind::NotFound
+    }
+
+    /// What a caller should do about this error, independent of the
+    /// subsystem that raised it. Looks through `Contextualized`.
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Buffer(_) => ErrorKind::Corrupt,
+            Self::Format(FormatError::InvalidVersion { .. }) => ErrorKind::Unsupported,
+            Self::Format(_) => ErrorKind::Corrupt,
+            Self::Compression(CompressionError::TooBig { .. }) => ErrorKind::LimitExceeded,
+            Self::Compression(_) => ErrorKind::Corrupt,
+            Self::DataAccess(e) => match e {
+                DataAccessError::Missing { .. } | DataAccessError::PathNotFound { .. } => {
+                    ErrorKind::NotFound
+                }
+                DataAccessError::FileSizeExceeded { .. } => ErrorKind::LimitExceeded,
+                DataAccessError::AccessDenied { .. } => ErrorKind::Denied,
+                _ => ErrorKind::Other,
+            },
+            Self::Registry(e) => match e {
+                RegistryError::KeyNotFound { .. } | RegistryError::ValueNotFound { .. } => {
+                    ErrorKind::NotFound
+                }
+                RegistryError::CellStructure { .. } => ErrorKind::Corrupt,
+                _ => ErrorKind::Other,
+            },
+            Self::Cast(_) => ErrorKind::Other,
+            Self::Timestamp(_) => ErrorKind::Corrupt,
+            Self::Io { kind, .. } => match kind {
+                std::io::ErrorKind::NotFound => ErrorKind::NotFound,
+                std::io::ErrorKind::PermissionDenied => ErrorKind::Denied,
+                std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::InvalidData => {
+                    ErrorKind::Corrupt
+                }
+                std::io::ErrorKind::Unsupported => ErrorKind::Unsupported,
+                _ => ErrorKind::Io,
+            },
+            Self::Other { .. } => ErrorKind::Other,
+            Self::Cancelled { .. } => ErrorKind::Cancelled,
+            Self::LimitExceeded { .. } => ErrorKind::LimitExceeded,
+            Self::Unsupported { .. } => ErrorKind::Unsupported,
+            Self::Contextualized { inner, .. } => inner.kind(),
+        }
+    }
+
+    /// The operation was cancelled through a cancellation token.
+    pub fn cancelled(operation: &'static str) -> Self {
+        Self::Cancelled { operation }
+    }
+
+    /// A [`Limits`](crate::core::limits::Limits) budget was exceeded.
+    pub fn limit_exceeded(operation: &'static str, limit: LimitExceeded) -> Self {
+        Self::LimitExceeded { operation, limit }
+    }
+
+    /// The input is recognized but cannot be handled by this build/backend.
+    pub fn unsupported(
+        feature: impl Into<CompactString>,
+        context: impl Into<CompactString>,
+    ) -> Self {
+        Self::Unsupported {
+            feature: feature.into(),
+            context: context.into(),
+        }
+    }
+
+    /// The [`LimitExceeded`] carried by this error, looking through `Contextualized`.
+    pub fn limit(&self) -> Option<&LimitExceeded> {
+        match self {
+            Self::LimitExceeded { limit, .. } => Some(limit),
+            Self::Contextualized { inner, .. } => inner.limit(),
+            _ => None,
         }
     }
 
@@ -2069,51 +2266,6 @@ impl ForensicError {
         Self::Other { category, message }
     }
 
-    // Legacy compatibility helpers (deprecated - use specific methods instead)
-    #[deprecated(
-        since = "0.15.0",
-        note = "Use specific error constructors like invalid_format()"
-    )]
-    pub fn bad_format_str(err: &'static str) -> Self {
-        Self::Format(FormatError::Invalid {
-            artifact_type: "unknown",
-            reason: CompactString::const_new(err),
-        })
-    }
-
-    #[deprecated(
-        since = "0.15.0",
-        note = "Use specific error constructors like invalid_format()"
-    )]
-    pub fn bad_format_string(err: String) -> Self {
-        Self::Other {
-            category: "format",
-            message: err,
-        }
-    }
-
-    #[deprecated(
-        since = "0.15.0",
-        note = "Use specific error constructors like missing_data()"
-    )]
-    pub fn missing_str(err: &'static str) -> Self {
-        Self::DataAccess(DataAccessError::Missing {
-            data_type: "unknown",
-            context: CompactString::const_new(err),
-        })
-    }
-
-    #[deprecated(
-        since = "0.15.0",
-        note = "Use specific error constructors like missing_data()"
-    )]
-    pub fn missing_string(err: String) -> Self {
-        Self::Other {
-            category: "missing",
-            message: err,
-        }
-    }
-
     // ========================================================================
     // Context attachment (RFC 0001 §6) — filesystem-only. Registry path
     // context stays on `RegistryError::{KeyNotFound,ValueNotFound}.key_path`
@@ -2196,6 +2348,15 @@ impl Clone for ForensicError {
                 category,
                 message: message.clone(),
             },
+            Self::Cancelled { operation } => Self::Cancelled { operation },
+            Self::LimitExceeded { operation, limit } => Self::LimitExceeded {
+                operation,
+                limit: *limit,
+            },
+            Self::Unsupported { feature, context } => Self::Unsupported {
+                feature: feature.clone(),
+                context: context.clone(),
+            },
             Self::Contextualized {
                 inner,
                 path,
@@ -2241,6 +2402,27 @@ impl PartialEq for ForensicError {
                     message: m2,
                 },
             ) => c1 == c2 && m1 == m2,
+            (Self::Cancelled { operation: o1 }, Self::Cancelled { operation: o2 }) => o1 == o2,
+            (
+                Self::LimitExceeded {
+                    operation: o1,
+                    limit: l1,
+                },
+                Self::LimitExceeded {
+                    operation: o2,
+                    limit: l2,
+                },
+            ) => o1 == o2 && l1 == l2,
+            (
+                Self::Unsupported {
+                    feature: f1,
+                    context: c1,
+                },
+                Self::Unsupported {
+                    feature: f2,
+                    context: c2,
+                },
+            ) => f1 == f2 && c1 == c2,
             (
                 Self::Contextualized {
                     inner: i1,
@@ -2308,6 +2490,13 @@ impl std::fmt::Display for ForensicError {
             }
             ForensicError::Other { category, message } => {
                 write!(f, "{} error: {}", category, message)
+            }
+            ForensicError::Cancelled { operation } => write!(f, "{operation}: cancelled"),
+            ForensicError::LimitExceeded { operation, limit } => {
+                write!(f, "{operation}: limit exceeded: {limit}")
+            }
+            ForensicError::Unsupported { feature, context } => {
+                write!(f, "unsupported: {feature} ({context})")
             }
             ForensicError::Contextualized {
                 inner,
@@ -2424,4 +2613,119 @@ fn contextualized_error_clones_and_compares_equal() {
         .with_offset(1);
     assert_eq!(a, a.clone());
     assert_eq!(a, b);
+}
+
+#[cfg(test)]
+mod kind_and_macro_tests {
+    use super::*;
+    use crate::core::limits::LimitExceeded;
+
+    #[test]
+    fn kind_looks_through_context() {
+        let err = ForensicError::missing_data("SRUM table", CompactString::const_new("absent"))
+            .with_path("C:/Windows/System32/sru/SRUDB.dat")
+            .with_offset(4);
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+        assert!(err.is_not_found());
+    }
+
+    #[test]
+    fn kind_classifies_every_family() {
+        let cases = [
+            (
+                ForensicError::buffer_too_small(4, 2, "u32"),
+                ErrorKind::Corrupt,
+            ),
+            (
+                ForensicError::invalid_format("hive", "bad"),
+                ErrorKind::Corrupt,
+            ),
+            (
+                ForensicError::invalid_version("hive", 1, 2),
+                ErrorKind::Unsupported,
+            ),
+            (
+                ForensicError::too_big("lznt1", 10, 5),
+                ErrorKind::LimitExceeded,
+            ),
+            (
+                ForensicError::registry_key_not_found(PredefinedHive::LocalMachine, None),
+                ErrorKind::NotFound,
+            ),
+            (ForensicError::path_not_found("C:/x"), ErrorKind::NotFound),
+            (
+                ForensicError::access_denied("C:/x", "read"),
+                ErrorKind::Denied,
+            ),
+            (
+                ForensicError::from(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
+                ErrorKind::Corrupt,
+            ),
+            (
+                ForensicError::from(std::io::Error::from(std::io::ErrorKind::Interrupted)),
+                ErrorKind::Io,
+            ),
+            (
+                ForensicError::cancelled("MountResolver"),
+                ErrorKind::Cancelled,
+            ),
+            (
+                ForensicError::limit_exceeded(
+                    "MountResolver",
+                    LimitExceeded::NestingDepth { at: 9, max: 8 },
+                ),
+                ErrorKind::LimitExceeded,
+            ),
+            (
+                ForensicError::unsupported("lz4", "journal"),
+                ErrorKind::Unsupported,
+            ),
+            (ForensicError::other("x", "y".into()), ErrorKind::Other),
+        ];
+        for (err, kind) in cases {
+            assert_eq!(err.kind(), kind, "{err}");
+            assert_eq!(err.clone(), err);
+        }
+    }
+
+    #[test]
+    fn limit_is_retrievable_through_context() {
+        let err = ForensicError::limit_exceeded(
+            "SplitRawFactory",
+            LimitExceeded::EntriesPerContainer { at: 5, max: 4 },
+        )
+        .with_path("case.001");
+        assert_eq!(
+            err.limit(),
+            Some(&LimitExceeded::EntriesPerContainer { at: 5, max: 4 })
+        );
+        assert!(
+            err.to_string()
+                .contains("container entry count 5 exceeds limit 4")
+        );
+    }
+
+    #[test]
+    fn error_macros_build_the_documented_errors() {
+        fn max_len(len: usize) -> ForensicResult<()> {
+            let max = 10usize;
+            crate::ensure_max_length!(max, len, "record");
+            Ok(())
+        }
+        assert!(max_len(3).is_ok());
+        assert_eq!(max_len(10).unwrap_err().kind(), ErrorKind::LimitExceeded);
+
+        let missing = crate::missing_data!("value", "not present");
+        assert!(missing.is_not_found());
+        let formatted = crate::missing_data!("value", "{} not present", "Run");
+        assert!(formatted.to_string().contains("Run not present"));
+
+        let key = crate::registry_key_not_found!(PredefinedHive::LocalMachine, "SOFTWARE\\X");
+        assert!(key.is_registry_not_found());
+        let bare = crate::registry_key_not_found!(PredefinedHive::CurrentUser);
+        assert!(bare.is_registry_not_found());
+        let value =
+            crate::registry_value_not_found!(PredefinedHive::LocalMachine, "SOFTWARE", "Name");
+        assert!(value.is_registry_not_found());
+    }
 }
