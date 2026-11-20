@@ -527,8 +527,32 @@ pub trait RegistryExt: Registry {
             Err(e) if e.is_registry_not_found() => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
-        let start = KeyPath::new(root, hive);
-        expand_key_components(&RegKey::from_raw(self, root_raw), &start, &comps, &mut out)?;
+        // The leading literal segments open in one call from the hive root, as a path: a backend
+        // may resolve an alias there only (frnsc-hive's `CurrentControlSet` under `SYSTEM`).
+        // From the first wildcard on, children open from their parent by stored name.
+        let literal = comps
+            .iter()
+            .take_while(|c| matches!(c, Component::Segment(seg) if !is_wildcard(seg)))
+            .count();
+        let mut start = KeyPath::new(root, hive);
+        let root_key = RegKey::from_raw(self, root_raw);
+        let key = if literal == 0 {
+            root_key
+        } else {
+            let mut joined = Vec::with_capacity(literal);
+            for comp in &comps[..literal] {
+                if let Component::Segment(seg) = comp {
+                    joined.push(*seg);
+                    start = start.child(KeySegment::Named(seg.to_string()));
+                }
+            }
+            match root_key.open(&joined.join("\\")) {
+                Ok(key) => key,
+                Err(e) if e.is_registry_not_found() => return Ok(Vec::new()),
+                Err(e) => return Err(e),
+            }
+        };
+        expand_key_components(&key, &start, &comps[literal..], &mut out)?;
         Ok(out.into_iter().collect())
     }
 
@@ -536,9 +560,22 @@ pub trait RegistryExt: Registry {
     /// its stored name.
     fn open_key_path(&self, path: &KeyPath) -> ForensicResult<RegKey<'_, Self>> {
         let mut key = RegKey::from_raw(self, self.root(path.hive)?);
-        for segment in &path.segments {
+        // The leading literal segments as one path, as the expansion opened them.
+        let literal = path
+            .segments
+            .iter()
+            .take_while(|s| matches!(s, KeySegment::Named(_)))
+            .count();
+        if literal > 0 {
+            let joined: Vec<&str> = path.segments[..literal]
+                .iter()
+                .map(KeySegment::as_str)
+                .collect();
+            key = key.open(&joined.join("\\"))?;
+        }
+        for segment in &path.segments[literal..] {
             key = match segment {
-                KeySegment::Named(name) => key.open_child(name)?,
+                KeySegment::Named(name) => key.open(name)?,
                 KeySegment::Stored(name) => key.open_stored(name)?,
             };
         }
@@ -553,7 +590,8 @@ pub const KEY_PATTERN_DEPTH_CAP: u32 = 64;
 /// One segment of a [`KeyPath`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KeySegment {
-    /// A literal segment of the pattern, opened by its text.
+    /// A literal segment of the pattern, opened by its text (with [`RegKey::open`], so a
+    /// backend's aliases such as `CurrentControlSet` resolve).
     Named(String),
     /// A segment a wildcard matched, as the key listing gave it: opened by its stored name.
     Stored(RegString),
@@ -674,8 +712,11 @@ fn expand_key_components<R: Registry + ?Sized>(
             out.insert(path.clone());
             Ok(())
         }
-        Some(Component::Segment(seg)) if !seg.contains(['*', '?', '[']) => {
-            match key.open_child(seg) {
+        Some(Component::Segment(seg)) if !is_wildcard(seg) => {
+            // `open`, not `open_child`: a backend resolves its aliases and mounts there
+            // (`CurrentControlSet`, the hives under a synthetic `HKLM` root), as it did when
+            // the expansion reopened the whole path by text.
+            match key.open(seg) {
                 Ok(child) => expand_key_components(
                     &child,
                     &path.child(KeySegment::Named(seg.to_string())),
@@ -708,6 +749,10 @@ fn expand_key_components<R: Registry + ?Sized>(
             Ok(())
         }
     }
+}
+
+fn is_wildcard(segment: &str) -> bool {
+    segment.contains(['*', '?', '['])
 }
 
 fn parse_hive_path(path: &str) -> ForensicResult<(PredefinedHive, &str)> {
