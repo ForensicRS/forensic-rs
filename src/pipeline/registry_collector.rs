@@ -206,18 +206,21 @@ impl ArtifactParserFactory for RegistryCollector {
                     Err(e) if e.is_registry_not_found() => {}
                     Err(e) => out.push(Err(at(e))),
                 },
-                Read::Key | Read::ValuesOf => match opened.values() {
-                    Ok(values) if values.is_empty() => {
-                        if read == Read::Key {
+                // Lazily, so one unreadable value is one `Err` record and the key's other
+                // values still arrive (`values()` can only fail the whole listing).
+                Read::Key | Read::ValuesOf => match opened.values_iter() {
+                    Ok(values) => {
+                        let mut listed = 0usize;
+                        for value in values {
+                            listed += 1;
+                            out.push(match value {
+                                Ok((name, value)) => stamp(record(Some((&name, &value)))),
+                                Err(e) => Err(at(e)),
+                            });
+                        }
+                        if listed == 0 && read == Read::Key {
                             out.push(stamp(record(None)));
                         }
-                    }
-                    Ok(values) => {
-                        out.extend(
-                            values
-                                .iter()
-                                .map(|(name, value)| stamp(record(Some((name, value))))),
-                        );
                     }
                     Err(e) => out.push(Err(at(e))),
                 },

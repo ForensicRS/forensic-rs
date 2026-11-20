@@ -668,9 +668,12 @@ impl From<ForensicValue> for Field {
     }
 }
 
-impl From<Field> for ForensicValue {
-    fn from(field: Field) -> Self {
-        match field {
+/// Every `Field` but an array: [`ForensicValue`] has no list variant, and keeping only one
+/// element (or a joined string) would hand the database a value the record never held.
+impl TryFrom<Field> for ForensicValue {
+    type Error = ForensicError;
+    fn try_from(field: Field) -> Result<Self, Self::Error> {
+        Ok(match field {
             Field::Null => ForensicValue::Null,
             Field::Text(v) => ForensicValue::Text(v.into_owned()),
             Field::Ip(v) => ForensicValue::Text(v.to_string()),
@@ -680,14 +683,13 @@ impl From<Field> for ForensicValue {
             Field::Date(v) => ForensicValue::DateTime(v),
             Field::Bool(v) => ForensicValue::Bool(v),
             Field::Bytes(v) => ForensicValue::Binary(v),
-            Field::Array(v) => {
-                if let Some(first) = v.into_iter().next() {
-                    ForensicValue::Text(first.into_owned())
-                } else {
-                    ForensicValue::Null
-                }
+            Field::Array(_) => {
+                return Err(ForensicError::unsupported(
+                    "Field::Array to ForensicValue",
+                    "ForensicValue has no list variant",
+                ));
             }
-        }
+        })
     }
 }
 
@@ -725,11 +727,17 @@ mod tests {
         let raw: &[u8] = TryInto::<&[u8]>::try_into(&bytes).unwrap();
         assert_eq!(raw, &[0x00, 0xab, 0xff]);
         assert_eq!(
-            Field::from(ForensicValue::from(bytes.clone())),
+            Field::from(ForensicValue::try_from(bytes.clone()).unwrap()),
             bytes,
             "Binary round-trips through ForensicValue"
         );
-        assert_eq!(Field::from(ForensicValue::from(flag.clone())), flag);
+        assert_eq!(
+            Field::from(ForensicValue::try_from(flag.clone()).unwrap()),
+            flag
+        );
+        // An array has no ForensicValue: refused, never cut down to its first element.
+        let array = Field::Array(vec![Text::Borrowed("a"), Text::Borrowed("b")]);
+        assert!(ForensicValue::try_from(array).is_err());
     }
 
     #[cfg(feature = "serde")]

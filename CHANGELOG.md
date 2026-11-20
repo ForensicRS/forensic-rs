@@ -47,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `From<Field> for ForensicValue` is `TryFrom`: a `Field::Array` is refused (`Unsupported`)
+  instead of being cut down to its first element, since `ForensicValue` has no list variant.
+- `core.registry_collector` lists a key's values lazily, so one unreadable value is one `Err`
+  record and the key's other values still arrive.
 - **`EventRecord` no longer fills in what a record does not state.** `event_id` is
   `Option<u32>`, `provider`/`channel`/`computer` are `Option<String>`, and `level: EventLevel` is
   replaced by `severity: Option<u8>` (the level as stored, so LogAlways stays `0`) with
