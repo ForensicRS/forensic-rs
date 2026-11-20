@@ -12,7 +12,8 @@ use crate::utils::time::ForensicTimestamp;
 /// instance or build your own with `TestingEventLogReader::new()` + `add_event()`.
 #[derive(Debug, Clone)]
 pub struct TestingEventLogReader {
-    events: BTreeMap<String, Vec<EventRecord>>,
+    /// Keyed by channel; `None` holds the records that state no channel.
+    events: BTreeMap<Option<String>, Vec<EventRecord>>,
 }
 
 impl Default for TestingEventLogReader {
@@ -28,6 +29,8 @@ impl TestingEventLogReader {
         }
     }
 
+    /// Adds `event` under its channel. A record with no channel is kept,
+    /// but listed by no channel (it is reachable only through `query_all`).
     pub fn add_event(&mut self, event: EventRecord) {
         self.events
             .entry(event.channel.clone())
@@ -54,7 +57,7 @@ impl EventLogIterator for TestingEventLogIteratorInner {
 
 impl EventLogReader for TestingEventLogReader {
     fn channels(&self) -> crate::err::ForensicResult<Vec<String>> {
-        Ok(self.events.keys().cloned().collect())
+        Ok(self.events.keys().flatten().cloned().collect())
     }
 
     fn query(
@@ -82,7 +85,7 @@ impl EventLogReader for TestingEventLogReader {
     }
 
     fn event_count(&self, channel: &str) -> crate::err::ForensicResult<u64> {
-        match self.events.get(channel) {
+        match self.events.get(&Some(channel.to_string())) {
             Some(v) => Ok(v.len() as u64),
             None => Err(ForensicError::other(
                 "TestingEventLogReader",
@@ -98,57 +101,57 @@ pub fn basic_event_log() -> TestingEventLogReader {
     // Security events
     reader.add_event(EventRecord {
         record_id: 1001,
-        event_id: 4624,
+        event_id: Some(4624),
         timestamp: ForensicTimestamp::from_unix_secs(1700000100),
-        provider: "Microsoft-Windows-Security-Auditing".into(),
-        channel: "Security".into(),
-        level: EventLevel::Information,
-        computer: "WORKSTATION1".into(),
+        provider: Some("Microsoft-Windows-Security-Auditing".into()),
+        channel: Some("Security".into()),
+        severity: Some(EventLevel::Information.id()),
+        computer: Some("WORKSTATION1".into()),
         user_sid: Some("S-1-5-18".into()),
         data: BTreeMap::new(),
     });
     reader.add_event(EventRecord {
         record_id: 1002,
-        event_id: 4625,
+        event_id: Some(4625),
         timestamp: ForensicTimestamp::from_unix_secs(1700000200),
-        provider: "Microsoft-Windows-Security-Auditing".into(),
-        channel: "Security".into(),
-        level: EventLevel::Information,
-        computer: "WORKSTATION1".into(),
+        provider: Some("Microsoft-Windows-Security-Auditing".into()),
+        channel: Some("Security".into()),
+        severity: Some(EventLevel::Information.id()),
+        computer: Some("WORKSTATION1".into()),
         user_sid: Some("S-1-5-21-1234567890-1234567890-1234567890-1001".into()),
         data: BTreeMap::new(),
     });
     reader.add_event(EventRecord {
         record_id: 1003,
-        event_id: 4688,
+        event_id: Some(4688),
         timestamp: ForensicTimestamp::from_unix_secs(1700000300),
-        provider: "Microsoft-Windows-Security-Auditing".into(),
-        channel: "Security".into(),
-        level: EventLevel::Information,
-        computer: "WORKSTATION1".into(),
+        provider: Some("Microsoft-Windows-Security-Auditing".into()),
+        channel: Some("Security".into()),
+        severity: Some(EventLevel::Information.id()),
+        computer: Some("WORKSTATION1".into()),
         user_sid: Some("S-1-5-18".into()),
         data: BTreeMap::new(),
     });
     // System events
     reader.add_event(EventRecord {
         record_id: 2001,
-        event_id: 7045,
+        event_id: Some(7045),
         timestamp: ForensicTimestamp::from_unix_secs(1700000150),
-        provider: "Service Control Manager".into(),
-        channel: "System".into(),
-        level: EventLevel::Information,
-        computer: "WORKSTATION1".into(),
+        provider: Some("Service Control Manager".into()),
+        channel: Some("System".into()),
+        severity: Some(EventLevel::Information.id()),
+        computer: Some("WORKSTATION1".into()),
         user_sid: None,
         data: BTreeMap::new(),
     });
     reader.add_event(EventRecord {
         record_id: 2002,
-        event_id: 104,
+        event_id: Some(104),
         timestamp: ForensicTimestamp::from_unix_secs(1700000250),
-        provider: "Microsoft-Windows-Eventlog".into(),
-        channel: "System".into(),
-        level: EventLevel::Warning,
-        computer: "WORKSTATION1".into(),
+        provider: Some("Microsoft-Windows-Eventlog".into()),
+        channel: Some("System".into()),
+        severity: Some(EventLevel::Warning.id()),
+        computer: Some("WORKSTATION1".into()),
         user_sid: Some("S-1-5-18".into()),
         data: BTreeMap::new(),
     });

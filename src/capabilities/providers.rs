@@ -474,7 +474,12 @@ impl ResourceProvider for EventLogProvider {
         let mut entries = Vec::new();
         while let Some(record) = records.next().map_err(|e| forensic(e, EVENT_LOG))? {
             ensure_not_cancelled(cancellation)?;
-            let name = format!("{}:{}", record.record_id, record.event_id);
+            // `record_id:event_id`, or just the record id when the record
+            // states no event id. `read` only parses the record id.
+            let name = match record.event_id {
+                Some(event_id) => format!("{}:{}", record.record_id, event_id),
+                None => record.record_id.to_string(),
+            };
             entries.push(ResourceEntry {
                 id: ResourceId::new(self.descriptor.id.clone(), child_path(path, &name)),
                 name,
@@ -518,18 +523,24 @@ impl ResourceProvider for EventLogProvider {
                 Text::Borrowed("record_id"),
                 CapabilityValue::U64(record.record_id),
             );
-            map.insert(
-                Text::Borrowed("event_id"),
-                CapabilityValue::U64(record.event_id as u64),
-            );
-            map.insert(
-                Text::Borrowed("channel"),
-                CapabilityValue::Text(Text::Owned(record.channel)),
-            );
-            map.insert(
-                Text::Borrowed("provider"),
-                CapabilityValue::Text(Text::Owned(record.provider)),
-            );
+            if let Some(event_id) = record.event_id {
+                map.insert(
+                    Text::Borrowed("event_id"),
+                    CapabilityValue::U64(event_id as u64),
+                );
+            }
+            if let Some(channel) = record.channel {
+                map.insert(
+                    Text::Borrowed("channel"),
+                    CapabilityValue::Text(Text::Owned(channel)),
+                );
+            }
+            if let Some(provider) = record.provider {
+                map.insert(
+                    Text::Borrowed("provider"),
+                    CapabilityValue::Text(Text::Owned(provider)),
+                );
+            }
             map.insert(
                 Text::Borrowed("timestamp"),
                 CapabilityValue::Timestamp(record.timestamp),

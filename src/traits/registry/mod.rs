@@ -447,7 +447,15 @@ impl TryFrom<RegValue> for u32 {
     fn try_from(value: RegValue) -> Result<Self, Self::Error> {
         match value {
             RegValue::DWord(v) | RegValue::DWordBigEndian(v) => Ok(v),
-            RegValue::QWord(v) => Ok(v as u32),
+            // A QWORD converts only when it fits: truncating it would report a
+            // number the hive does not hold.
+            RegValue::QWord(v) => u32::try_from(v).map_err(|_| {
+                ForensicError::cast_error(
+                    "RegValue",
+                    "u32",
+                    compact_str::CompactString::const_new("QWORD value does not fit in a u32"),
+                )
+            }),
             _ => Err(ForensicError::cast_error(
                 "RegValue",
                 "u32",
@@ -505,6 +513,9 @@ mod reg_value {
             .expect("Must convert values");
         assert!(TryInto::<u32>::try_into(RegValue::new_expand_sz("x")).is_err());
         assert!(TryInto::<u64>::try_into(RegValue::new_expand_sz("x")).is_err());
+        // A QWORD becomes a u32 only when it fits; it is never truncated.
+        assert_eq!(TryInto::<u32>::try_into(RegValue::QWord(7)).ok(), Some(7));
+        assert!(TryInto::<u32>::try_into(RegValue::QWord(1 << 32)).is_err());
         assert!(TryInto::<Vec<u8>>::try_into(RegValue::new_expand_sz("x")).is_err());
         assert_eq!(TryInto::<u32>::try_into(RegValue::DWord(123)).unwrap(), 123);
         assert_eq!(TryInto::<u64>::try_into(RegValue::DWord(123)).unwrap(), 123);

@@ -480,8 +480,11 @@ impl EventLogIterator for AuthorizedEventLogIterator<'_> {
             let Some(record) = self.inner.next()? else {
                 return Ok(None);
             };
+            // A record with no channel is checked against the empty target,
+            // which a channel-scoped grant never names: it is not let through
+            // as if the whole source had been granted.
             let request = AccessRequest::new(AccessKind::UseSource, &self.source_id)
-                .with_target(&record.channel);
+                .with_target(record.channel.as_deref().unwrap_or(""));
             if self.policy.evaluate(&self.access, &request).is_allowed() {
                 return Ok(Some(record));
             }
@@ -966,7 +969,11 @@ mod tests {
             records.push(record);
         }
         assert_eq!(records.len(), 3);
-        assert!(records.iter().all(|record| record.channel == "Security"));
+        assert!(
+            records
+                .iter()
+                .all(|record| record.channel.as_deref() == Some("Security"))
+        );
         drop(iterator);
 
         assert!(matches!(

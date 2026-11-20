@@ -47,6 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`EventRecord` no longer fills in what a record does not state.** `event_id` is
+  `Option<u32>`, `provider`/`channel`/`computer` are `Option<String>`, and `level: EventLevel` is
+  replaced by `severity: Option<u8>` (the level as stored, so LogAlways stays `0`) with
+  `EventRecord::level()` mapping it to an `EventLevel`. `into_forensic_data` leaves an absent field
+  out instead of writing `0`, `""` or Information, and a record with no channel is
+  `WindowsEvents::Unknown`. `EventLogQuery::matches` does not match a record that lacks the
+  filtered field.
+- `TryFrom<RegValue> for u32` rejects a `QWord` that does not fit instead of truncating it.
 - The prelude no longer re-exports the capability layer, the bridge, `fact_store` or `entity` (import them from `forensic_rs::capabilities`, `::bridge`, ...): they are for tools that serve or correlate evidence, not for parsers. `prelude::windows` is `prelude::reg_windows`, so it never collides with a crate's own `windows` module.
 - **One provider model: capabilities.** `ResourceProvider` is the only provider trait; the bridge and the MCP-style `ScopedCapabilityRegistry` serve the same providers through the same access-policy checks.
   - `CancellationToken` moved to `core::cancel` (still in the prelude). `forensic_rs::bridge::CancellationToken` no longer exists.

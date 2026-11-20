@@ -65,21 +65,35 @@ impl std::fmt::Display for EventLevel {
 ///
 /// Contains the standard event fields plus an extensible `data` map
 /// for event-specific payloads (EventData, UserData XML elements, etc.).
+///
+/// Every header field a source may lack is an `Option`: a record whose
+/// `System` element has no `EventID`, or that did not decode at all, has
+/// `event_id: None`, never a made-up `0`. Only `record_id` and `timestamp`
+/// come from the record header itself and are always present.
 #[derive(Debug, Clone)]
 pub struct EventRecord {
     pub record_id: u64,
-    pub event_id: u32,
+    /// The event ID, when the record states one.
+    pub event_id: Option<u32>,
     pub timestamp: ForensicTimestamp,
-    pub provider: String,
-    pub channel: String,
-    pub level: EventLevel,
-    pub computer: String,
+    pub provider: Option<String>,
+    pub channel: Option<String>,
+    /// The severity level as stored (Windows `Level`, 0 = LogAlways). Use
+    /// [`EventRecord::level`] for the well-known [`EventLevel`] it maps to.
+    pub severity: Option<u8>,
+    pub computer: Option<String>,
     pub user_sid: Option<String>,
     /// Extensible payload — event-specific key/value data.
     pub data: BTreeMap<Text, Field>,
 }
 
 impl EventRecord {
+    /// The well-known level of [`severity`](Self::severity), or `None` when
+    /// the record has no level or one outside 1..=5 (e.g. 0, LogAlways).
+    pub fn level(&self) -> Option<EventLevel> {
+        self.severity.and_then(EventLevel::from_id)
+    }
+
     /// Converts this record into a [`ForensicData`] for `host` (the run's
     /// host, analyst input; the record's own `computer` is kept separately),
     /// under the given
@@ -87,32 +101,42 @@ impl EventRecord {
     /// caller minted this record's id from — e.g. `Acquisition::LiveApi` for a
     /// live event log reader, `Acquisition::ImageRead` for one replayed from
     /// an exported `.evtx` file).
+    ///
+    /// A header field the record lacks is left out, not filled with a
+    /// default; a record with no channel is [`WindowsEvents::Unknown`].
     pub fn into_forensic_data(self, host: &str, provenance: ProvenanceId) -> ForensicData {
         let event = self;
-        let artifact = Artifact::from(WindowsEvents::from_channel(&event.channel));
+        let artifact = Artifact::from(match &event.channel {
+            Some(channel) => WindowsEvents::from_channel(channel),
+            None => WindowsEvents::Unknown,
+        });
         let mut fd = ForensicData::new(host, artifact, provenance);
         fd.insert(
             Text::Borrowed("event.record_id"),
             Field::U64(event.record_id),
         );
-        fd.insert(
-            Text::Borrowed("event.code"),
-            Field::U64(event.event_id as u64),
-        );
+        if let Some(id) = event.event_id {
+            fd.insert(Text::Borrowed("event.code"), Field::U64(id as u64));
+        }
         fd.insert(
             Text::Borrowed(crate::dictionary::TIMESTAMP),
             Field::Date(event.timestamp),
         );
-        fd.insert(
-            Text::Borrowed("event.provider"),
-            Field::from(event.provider),
-        );
-        fd.insert(Text::Borrowed("event.channel"), Field::from(event.channel));
-        fd.insert(
-            Text::Borrowed("event.severity"),
-            Field::U64(event.level.id() as u64),
-        );
-        fd.insert(Text::Borrowed("host.name"), Field::from(event.computer));
+        if let Some(provider) = event.provider {
+            fd.insert(Text::Borrowed("event.provider"), Field::from(provider));
+        }
+        if let Some(channel) = event.channel {
+            fd.insert(Text::Borrowed("event.channel"), Field::from(channel));
+        }
+        if let Some(severity) = event.severity {
+            fd.insert(
+                Text::Borrowed("event.severity"),
+                Field::U64(severity as u64),
+            );
+        }
+        if let Some(computer) = event.computer {
+            fd.insert(Text::Borrowed("host.name"), Field::from(computer));
+        }
         if let Some(sid) = event.user_sid {
             fd.insert(Text::Borrowed("user.id"), Field::from(sid));
         }
@@ -189,9 +213,14 @@ impl EventLogQuery {
         self
     }
 
-    /// Returns true if the given record matches all active filters.
+    /// Returns true if the given record matches all active filters. A record
+    /// that lacks a field a filter is set on does not match that filter.
     pub fn matches(&self, record: &EventRecord) -> bool {
-        if !self.event_ids.is_empty() && !self.event_ids.contains(&record.event_id) {
+        if !self.event_ids.is_empty()
+            && !record
+                .event_id
+                .is_some_and(|id| self.event_ids.contains(&id))
+        {
             return false;
         }
         if let Some(from) = self.time_from {
@@ -204,13 +233,23 @@ impl EventLogQuery {
                 return false;
             }
         }
-        if !self.providers.is_empty() && !self.providers.iter().any(|p| p == &record.provider) {
+        if !self.providers.is_empty()
+            && !record
+                .provider
+                .as_ref()
+                .is_some_and(|p| self.providers.contains(p))
+        {
             return false;
         }
-        if !self.levels.is_empty() && !self.levels.contains(&record.level) {
+        if !self.levels.is_empty() && !record.level().is_some_and(|l| self.levels.contains(&l)) {
             return false;
         }
-        if !self.channels.is_empty() && !self.channels.iter().any(|c| c == &record.channel) {
+        if !self.channels.is_empty()
+            && !record
+                .channel
+                .as_ref()
+                .is_some_and(|c| self.channels.contains(c))
+        {
             return false;
         }
         true
@@ -304,12 +343,12 @@ mod tests {
     fn query_builder_and_matching() {
         let record = EventRecord {
             record_id: 1,
-            event_id: 4624,
+            event_id: Some(4624),
             timestamp: ForensicTimestamp::from_unix_secs(1700050000),
-            provider: "Microsoft-Windows-Security-Auditing".into(),
-            channel: "Security".into(),
-            level: EventLevel::Information,
-            computer: "WORKSTATION1".into(),
+            provider: Some("Microsoft-Windows-Security-Auditing".into()),
+            channel: Some("Security".into()),
+            severity: Some(EventLevel::Information.id()),
+            computer: Some("WORKSTATION1".into()),
             user_sid: Some("S-1-5-18".into()),
             data: BTreeMap::new(),
         };
@@ -383,12 +422,12 @@ mod tests {
     fn event_record_to_forensic_data() {
         let record = EventRecord {
             record_id: 42,
-            event_id: 4624,
+            event_id: Some(4624),
             timestamp: ForensicTimestamp::from_unix_secs(1700050000),
-            provider: "Microsoft-Windows-Security-Auditing".into(),
-            channel: "Security".into(),
-            level: EventLevel::Information,
-            computer: "WORKSTATION1".into(),
+            provider: Some("Microsoft-Windows-Security-Auditing".into()),
+            channel: Some("Security".into()),
+            severity: Some(EventLevel::Information.id()),
+            computer: Some("WORKSTATION1".into()),
             user_sid: Some("S-1-5-18".into()),
             data: BTreeMap::new(),
         };
@@ -398,5 +437,38 @@ mod tests {
         assert_eq!(*fd.artifact(), Artifact::from(WindowsEvents::Security));
         assert_eq!(fd.get_u64("event.record_id"), FieldAccess::Some(42));
         assert_eq!(fd.get_u64("event.code"), FieldAccess::Some(4624));
+    }
+
+    #[test]
+    fn absent_header_fields_stay_absent() {
+        let record = EventRecord {
+            record_id: 7,
+            event_id: None,
+            timestamp: ForensicTimestamp::from_unix_secs(1700050000),
+            provider: None,
+            channel: None,
+            severity: Some(0),
+            computer: None,
+            user_sid: None,
+            data: BTreeMap::new(),
+        };
+        // Level 0 (LogAlways) is kept as stored, and is no well-known level.
+        assert_eq!(record.level(), None);
+        assert!(!EventLogQuery::new().with_event_ids(&[0]).matches(&record));
+        assert!(
+            !EventLogQuery::new()
+                .with_levels(&[EventLevel::Information])
+                .matches(&record)
+        );
+        assert!(!EventLogQuery::new().with_channels(&[""]).matches(&record));
+        assert!(EventLogQuery::new().matches(&record));
+
+        let fd = record.into_forensic_data("H", test_provenance_id());
+        assert_eq!(*fd.artifact(), Artifact::from(WindowsEvents::Unknown));
+        for absent in ["event.code", "event.provider", "event.channel", "host.name"] {
+            assert!(fd.field(absent).is_none(), "{absent} was filled in");
+        }
+        assert_eq!(fd.field_as_u64("event.severity"), Some(0));
+        assert_eq!(fd.field_as_u64("event.record_id"), Some(7));
     }
 }
