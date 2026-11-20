@@ -145,18 +145,19 @@ pub fn resolve_expansion(
 
             let mut found_values = BTreeSet::new();
             for value in values {
-                let paths = match reg.expand_key_pattern(&value.key) {
+                let paths = match reg.expand_key_pattern_paths(&value.key) {
                     Ok(paths) => paths,
                     Err(e) => {
                         out.errors.push(e);
                         continue;
                     }
                 };
-                for key in paths {
-                    match reg.value(&key, &value.value) {
+                for path in paths {
+                    // By the matched key's stored names: its text may not reopen it.
+                    match reg.open_key_path(&path).and_then(|k| k.value(&value.value)) {
                         Ok(_) => {
                             found_values.insert(ResolvedValue {
-                                key,
+                                key: path.to_string(),
                                 value: value.value.clone(),
                                 sid: value.sid.clone(),
                                 artifact: value.artifact.clone(),

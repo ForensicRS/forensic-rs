@@ -26,7 +26,7 @@ use std::marker::PhantomData;
 /// backend from an externally-supplied raw handle is now a
 /// backend-constructor concern, not part of this enum.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PredefinedHive {
     ClassesRoot,
     CurrentConfig,
@@ -285,6 +285,12 @@ impl<'r, T: Registry + ?Sized> RegKey<'r, T> {
         let raw = self.reg.open_entry_raw(&self.raw, &entry.name)?;
         Ok(RegKey::from_raw(self.reg, raw))
     }
+    /// Opens the child whose stored name is `name` (as a listing gave it) — see
+    /// [`Registry::open_entry_raw`].
+    pub fn open_stored(&self, name: &RegString) -> ForensicResult<RegKey<'r, T>> {
+        let raw = self.reg.open_entry_raw(&self.raw, name)?;
+        Ok(RegKey::from_raw(self.reg, raw))
+    }
     pub fn value(&self, name: &str) -> ForensicResult<RegValue> {
         self.reg.read_raw(&self.raw, name)
     }
@@ -495,6 +501,18 @@ pub trait RegistryExt: Registry {
     /// A key that doesn't exist only means no match. Any other read error
     /// is returned. A bare `**` is capped at [`KEY_PATTERN_DEPTH_CAP`] levels.
     fn expand_key_pattern(&self, pattern: &str) -> ForensicResult<Vec<String>> {
+        let paths = self.expand_key_pattern_paths(pattern)?;
+        let shown: std::collections::BTreeSet<String> =
+            paths.into_iter().map(|p| p.to_string()).collect();
+        Ok(shown.into_iter().collect())
+    }
+
+    /// Like [`expand_key_pattern`](RegistryExt::expand_key_pattern), but each match is a
+    /// [`KeyPath`] that keeps every wildcard-matched segment's stored name, so
+    /// [`open_key_path`](RegistryExt::open_key_path) reopens it even when that name decodes
+    /// lossily (and two such keys whose names decode alike stay two matches). Sorted by their
+    /// text.
+    fn expand_key_pattern_paths(&self, pattern: &str) -> ForensicResult<Vec<KeyPath>> {
         let (hive, sub) = parse_hive_path(pattern)?;
         let root = pattern[..pattern.len() - sub.len()].trim_end_matches('\\');
         let comps: Vec<Component<'_>> = sub
@@ -503,8 +521,28 @@ pub trait RegistryExt: Registry {
             .map(parse_component)
             .collect();
         let mut out = std::collections::BTreeSet::new();
-        expand_key_components(self, hive, root, "", &comps, &mut out)?;
+        // A source with no such hive (no user hives: no `HKEY_USERS`) has no match.
+        let root_raw = match self.root(hive) {
+            Ok(root) => root,
+            Err(e) if e.is_registry_not_found() => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let start = KeyPath::new(root, hive);
+        expand_key_components(&RegKey::from_raw(self, root_raw), &start, &comps, &mut out)?;
         Ok(out.into_iter().collect())
+    }
+
+    /// Opens a key an expansion matched: each literal segment by its text, each matched one by
+    /// its stored name.
+    fn open_key_path(&self, path: &KeyPath) -> ForensicResult<RegKey<'_, Self>> {
+        let mut key = RegKey::from_raw(self, self.root(path.hive)?);
+        for segment in &path.segments {
+            key = match segment {
+                KeySegment::Named(name) => key.open_child(name)?,
+                KeySegment::Stored(name) => key.open_stored(name)?,
+            };
+        }
+        Ok(key)
     }
 }
 impl<T: Registry + ?Sized> RegistryExt for T {}
@@ -512,97 +550,160 @@ impl<T: Registry + ?Sized> RegistryExt for T {}
 /// How deep a bare `**` descends in [`RegistryExt::expand_key_pattern`].
 pub const KEY_PATTERN_DEPTH_CAP: u32 = 64;
 
-/// Depth-first step of [`RegistryExt::expand_key_pattern`]. `sub` is the
-/// hive-relative path matched so far ("" for the hive root).
-fn expand_key_components<R: Registry + ?Sized>(
-    reg: &R,
-    hive: PredefinedHive,
-    root: &str,
-    sub: &str,
-    comps: &[Component<'_>],
-    out: &mut std::collections::BTreeSet<String>,
-) -> ForensicResult<()> {
-    let join = |name: &str| {
-        if sub.is_empty() {
-            name.to_string()
-        } else {
-            format!("{sub}\\{name}")
+/// One segment of a [`KeyPath`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum KeySegment {
+    /// A literal segment of the pattern, opened by its text.
+    Named(String),
+    /// A segment a wildcard matched, as the key listing gave it: opened by its stored name.
+    Stored(RegString),
+}
+
+impl KeySegment {
+    /// The segment's text (a stored name's decoded text).
+    pub fn as_str(&self) -> &str {
+        match self {
+            KeySegment::Named(name) => name,
+            KeySegment::Stored(name) => name.as_str(),
         }
-    };
-    // `Ok(None)` when the key at `sub` doesn't exist, the hive's root included: a source with
-    // no user hives has no `HKEY_USERS` to expand, which is no match, not an error.
-    let hive_root = || -> ForensicResult<Option<RawKey>> {
-        match reg.root(hive) {
-            Ok(root) => Ok(Some(root)),
-            Err(e) if e.is_registry_not_found() => Ok(None),
+    }
+}
+
+/// A key a pattern expansion matched: the hive as the pattern wrote it, and every segment
+/// below it. Displays as the `\`-joined path [`RegistryExt::expand_key_pattern`] returns; orders
+/// by that text first, so sorting by `KeyPath` sorts by path.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KeyPath {
+    root: String,
+    hive: PredefinedHive,
+    segments: Vec<KeySegment>,
+    display: String,
+}
+
+impl KeyPath {
+    fn new(root: &str, hive: PredefinedHive) -> Self {
+        KeyPath {
+            root: root.to_string(),
+            hive,
+            segments: Vec::new(),
+            display: root.to_string(),
+        }
+    }
+
+    fn child(&self, segment: KeySegment) -> Self {
+        let mut child = self.clone();
+        child.display.push('\\');
+        child.display.push_str(segment.as_str());
+        child.segments.push(segment);
+        child
+    }
+
+    /// The hive designator as the pattern wrote it (`HKEY_LOCAL_MACHINE`, `HKU`, ...).
+    pub fn root(&self) -> &str {
+        &self.root
+    }
+
+    pub fn hive(&self) -> PredefinedHive {
+        self.hive
+    }
+
+    pub fn segments(&self) -> &[KeySegment] {
+        &self.segments
+    }
+
+    /// Whether a segment was matched by a name that decodes lossily, so the text of this path
+    /// does not reopen the key: use [`RegistryExt::open_key_path`].
+    pub fn is_lossy(&self) -> bool {
+        self.segments
+            .iter()
+            .any(|s| matches!(s, KeySegment::Stored(name) if name.is_lossy()))
+    }
+}
+
+impl std::fmt::Display for KeyPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.display)
+    }
+}
+
+impl PartialOrd for KeyPath {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for KeyPath {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.display
+            .cmp(&other.display)
+            .then_with(|| self.segments.cmp(&other.segments))
+    }
+}
+
+/// Depth-first step of [`RegistryExt::expand_key_pattern_paths`]: `key` is the key matched so
+/// far, open, at `path`. Children are opened from it (by their stored names), never by reopening
+/// the whole path from the hive root.
+fn expand_key_components<R: Registry + ?Sized>(
+    key: &RegKey<'_, R>,
+    path: &KeyPath,
+    comps: &[Component<'_>],
+    out: &mut std::collections::BTreeSet<KeyPath>,
+) -> ForensicResult<()> {
+    // A key that disappears, or has no subkeys list, is no match; any other failure is an error.
+    let children = || -> ForensicResult<Vec<KeyEntry>> {
+        match key.keys() {
+            Ok(entries) => Ok(entries),
+            Err(e) if e.is_registry_not_found() => Ok(Vec::new()),
             Err(e) => Err(e),
         }
     };
-    let children = || -> ForensicResult<Option<Vec<String>>> {
-        let Some(root_raw) = hive_root()? else {
-            return Ok(None);
-        };
-        let root_key = RegKey::from_raw(reg, root_raw);
-        let key = if sub.is_empty() {
-            Ok(root_key)
-        } else {
-            root_key.open(sub)
-        };
-        match key.and_then(|k| k.keys()) {
-            // Decoded names: the expansion yields path strings, so a key whose stored name
-            // decodes lossily is matched (and reopened) by its decoded text.
-            Ok(keys) => Ok(Some(
-                keys.into_iter().map(|k| k.name.into_string()).collect(),
-            )),
-            Err(e) if e.is_registry_not_found() => Ok(None),
+    let descend = |entry: &KeyEntry, rest: &[Component<'_>], out: &mut _| -> ForensicResult<()> {
+        match key.open_stored(&entry.name) {
+            Ok(child) => expand_key_components(
+                &child,
+                &path.child(KeySegment::Stored(entry.name.clone())),
+                rest,
+                out,
+            ),
+            Err(e) if e.is_registry_not_found() => Ok(()),
             Err(e) => Err(e),
         }
     };
     match comps.first() {
         None => {
-            let Some(root_raw) = hive_root()? else {
-                return Ok(());
-            };
-            let root_key = RegKey::from_raw(reg, root_raw);
-            let exists = if sub.is_empty() {
-                Ok(root_key)
-            } else {
-                root_key.open(sub)
-            };
-            match exists {
-                Ok(_) => {
-                    out.insert(if sub.is_empty() {
-                        root.to_string()
-                    } else {
-                        format!("{root}\\{sub}")
-                    });
-                    Ok(())
-                }
+            out.insert(path.clone());
+            Ok(())
+        }
+        Some(Component::Segment(seg)) if !seg.contains(['*', '?', '[']) => {
+            match key.open_child(seg) {
+                Ok(child) => expand_key_components(
+                    &child,
+                    &path.child(KeySegment::Named(seg.to_string())),
+                    &comps[1..],
+                    out,
+                ),
                 Err(e) if e.is_registry_not_found() => Ok(()),
                 Err(e) => Err(e),
             }
         }
-        Some(Component::Segment(seg)) if !seg.contains(['*', '?', '[']) => {
-            expand_key_components(reg, hive, root, &join(seg), &comps[1..], out)
-        }
         Some(Component::Segment(seg)) => {
-            for name in children()?.unwrap_or_default() {
-                if segment_matches(seg, &name, CaseSensitivity::Insensitive) {
-                    expand_key_components(reg, hive, root, &join(&name), &comps[1..], out)?;
+            for entry in children()? {
+                if segment_matches(seg, entry.name.as_str(), CaseSensitivity::Insensitive) {
+                    descend(&entry, &comps[1..], out)?;
                 }
             }
             Ok(())
         }
         Some(Component::Globstar(limit)) => {
-            expand_key_components(reg, hive, root, sub, &comps[1..], out)?;
+            expand_key_components(key, path, &comps[1..], out)?;
             let budget = limit.unwrap_or(KEY_PATTERN_DEPTH_CAP);
             if budget == 0 {
                 return Ok(());
             }
             let mut rest = comps.to_vec();
             rest[0] = Component::Globstar(Some(budget - 1));
-            for name in children()?.unwrap_or_default() {
-                expand_key_components(reg, hive, root, &join(&name), &rest, out)?;
+            for entry in children()? {
+                descend(&entry, &rest, out)?;
             }
             Ok(())
         }
@@ -1150,6 +1251,40 @@ mod tests {
 mod key_pattern_tests {
     use super::*;
     use crate::utils::testing::TestingRegistry;
+
+    #[test]
+    fn a_wildcard_reaches_a_key_whose_name_decodes_lossily() {
+        // Two subkeys whose names (an unpaired surrogate, then "A") decode to the same text.
+        let first = RegString::utf16le(vec![0x00, 0xD8, 0x41, 0x00]);
+        let second = RegString::utf16le(vec![0x01, 0xD8, 0x41, 0x00]);
+        let mut reg = TestingRegistry::empty();
+        for (name, n) in [(&first, 1u32), (&second, 2u32)] {
+            let child = reg.add_key_raw(r"HKLM\Soft\Vendors", name.clone());
+            reg.add_value(&format!(r"{child}\Run"), "N", RegValue::DWord(n));
+        }
+        let paths = reg
+            .expand_key_pattern_paths(r"HKLM\Soft\Vendors\*\Run")
+            .unwrap();
+        assert_eq!(paths.len(), 2, "names that decode alike are still two keys");
+        let mut seen = Vec::new();
+        for path in &paths {
+            assert!(path.is_lossy());
+            assert_eq!(
+                path.to_string(),
+                format!(r"HKLM\Soft\Vendors\{}\Run", first.as_str())
+            );
+            seen.push(reg.open_key_path(path).unwrap().value("N").unwrap());
+        }
+        seen.sort_by_key(|v| v.as_dword());
+        assert_eq!(seen, vec![RegValue::DWord(1), RegValue::DWord(2)]);
+        // The text view can only show one of them.
+        assert_eq!(
+            reg.expand_key_pattern(r"HKLM\Soft\Vendors\*\Run")
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 
     const ALICE: &str = "S-1-5-21-1-2-3-1001";
     const BOB: &str = "S-1-5-21-1-2-3-1002";

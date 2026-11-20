@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `RegistryExt::expand_key_pattern_paths` and `open_key_path`, with `KeyPath`/`KeySegment`: a
+  match keeps every wildcard-matched segment's stored name, so a key whose name decodes lossily is
+  reached and reopened (and two whose names decode alike stay two). `expand_key_pattern` is now its
+  text view, and the expansion descends from the parent key instead of reopening every path from
+  the hive root. `RegKey::open_stored(&RegString)`. `core.registry_collector` and catalog value
+  resolution reopen matches by `KeyPath`.
+- `TestingRegistry::{add_key_raw, add_value_raw}` hold a name exactly as stored, malformed bytes
+  included; such a name lists with its bytes and reopens through `open_entry_raw`/
+  `read_entry_raw`, which the double now implements by stored name.
 - `utils::testing::{registry_walk, assert_registry_walk}`: a backend-independent check over any `Registry` — every listed key and value reopens and reads back by its stored name, and the lazy and `Vec` enumerations agree. `dictionary::REGISTRY_VALUE_RAW` (`registry.value_raw`, a ForensicRS extension) for a value name's bytes when its decode is lossy.
 - Declared output fields: `ParserDescriptor::fields`/`with_fields` with `FieldSpec` (`required`, `optional`, `family` for dynamic names), `FieldType`, `Presence`, and `ParserDescriptor::field_violations`. `utils::testing::assert_records_conform` fails a test on an undeclared field, a wrong type or a missing required field; `draft_field_specs` prints a starting declaration from observed records. `core.registry_collector` and `core.container_inventory` declare theirs.
 - `Field::Bool` and `Field::Bytes`, `From<Vec<u8>>`/`From<&[u8]>`, `TryInto<bool>`/`TryInto<&[u8]>`, `ForensicData::{field_as_bool, field_as_bytes}` and `field::to_hex`. `Bytes` serializes as a lowercase hex string; `ForensicValue::{Bool, Binary}` now convert to and from them (`Binary` became `Null` before).

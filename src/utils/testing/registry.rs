@@ -69,6 +69,37 @@ impl TestingRegistry {
             .add_key(rest);
     }
 
+    /// Adds the value `name` exactly as stored, malformed bytes included, at `path` (created if
+    /// missing): it lists with those bytes and is read back by them through
+    /// [`Registry::read_entry_raw`]. A lossy name is not reachable by its decoded text, since two
+    /// malformed names can decode to the same text.
+    pub fn add_value_raw(&mut self, path: &str, name: RegString, data: RegValue) {
+        self.add_key(path);
+        let (hkey, rest) = split_path(path);
+        if let Some(cell) = self.cell.get_mut(&hkey).and_then(|c| c.cell_at_mut(rest)) {
+            let entry = raw_entry(&name);
+            cell.values.insert(entry.clone(), data);
+            cell.raw_names.insert(entry, name);
+        }
+    }
+
+    /// Adds the subkey `name`, exactly as stored, under the key at `parent` (created if
+    /// missing). It lists with those bytes and opens through [`Registry::open_entry_raw`]; a
+    /// lossy name is not reachable by its decoded text. Returns the path to address the new key
+    /// with (for adding values under it).
+    pub fn add_key_raw(&mut self, parent: &str, name: RegString) -> String {
+        self.add_key(parent);
+        let entry = raw_entry(&name);
+        let (hkey, rest) = split_path(parent);
+        if let Some(cell) = self.cell.get_mut(&hkey).and_then(|c| c.cell_at_mut(rest)) {
+            cell.keys
+                .entry(entry.clone())
+                .or_insert_with(|| MountedCell::new(&entry));
+            cell.raw_names.insert(entry.clone(), name);
+        }
+        format!("{parent}\\{entry}")
+    }
+
     /// Sets the last-write time `info()` and subkey listings report for the key at `path`,
     /// creating the key if needed. Keys have none (`None`) until this is called: the double
     /// never makes a timestamp up.
@@ -133,6 +164,10 @@ pub struct MountedCell {
     pub values: BTreeMap<String, RegValue>,
     /// The key's last-write time; `None` unless a test sets one.
     pub last_write: Option<ForensicTimestamp>,
+    /// The stored names of keys and values added with [`TestingRegistry::add_key_raw`] /
+    /// [`TestingRegistry::add_value_raw`], by their entry in `keys`/`values`. A name not here is
+    /// its entry's text.
+    pub raw_names: BTreeMap<String, RegString>,
 }
 impl MountedCell {
     pub fn new(name: &str) -> Self {
@@ -141,7 +176,33 @@ impl MountedCell {
             keys: BTreeMap::new(),
             values: BTreeMap::new(),
             last_write: None,
+            raw_names: BTreeMap::new(),
         }
+    }
+
+    /// The name `entry` (a key of `keys` or `values`) is listed under: as stored, if it was
+    /// added raw.
+    fn listed_name(&self, entry: &str) -> RegString {
+        self.raw_names
+            .get(entry)
+            .cloned()
+            .unwrap_or_else(|| RegString::from_text(entry))
+    }
+
+    /// The entry of `keys` whose listed name is exactly `name` (bytes and all).
+    fn key_entry_named(&self, name: &RegString) -> Option<String> {
+        self.keys
+            .keys()
+            .find(|entry| self.listed_name(entry) == *name)
+            .cloned()
+    }
+
+    /// The entry of `values` whose listed name is exactly `name` (bytes and all).
+    fn value_entry_named(&self, name: &RegString) -> Option<String> {
+        self.values
+            .keys()
+            .find(|entry| self.listed_name(entry) == *name)
+            .cloned()
     }
 
     /// The subkey named `name`, compared case-insensitively as in Windows.
@@ -248,7 +309,18 @@ impl MountedCell {
     fn key_entries(&self) -> impl Iterator<Item = KeyEntry> + '_ {
         self.keys
             .iter()
-            .map(|(name, cell)| KeyEntry::new(name.as_str(), cell.last_write, true))
+            .map(|(name, cell)| KeyEntry::new(self.listed_name(name), cell.last_write, true))
+    }
+}
+
+/// The entry a raw name is stored under: its text, or for a lossy name its text plus a NUL and
+/// its bytes in hex, so two malformed names that decode alike stay two entries.
+fn raw_entry(name: &RegString) -> String {
+    if name.is_lossy() {
+        let hex: String = name.raw().iter().map(|b| format!("{b:02x}")).collect();
+        format!("{}\0{hex}", name.as_str())
+    } else {
+        name.as_str().to_string()
     }
 }
 
@@ -351,7 +423,7 @@ impl Registry for TestingRegistry {
             .map(|cell| {
                 cell.values
                     .iter()
-                    .map(|(name, value)| (RegString::from_text(name.as_str()), value.clone()))
+                    .map(|(name, value)| (cell.listed_name(name), value.clone()))
                     .collect()
             })
             .unwrap_or_default())
@@ -391,6 +463,44 @@ impl Registry for TestingRegistry {
         })
     }
 
+    /// By the stored name, so a key added with [`TestingRegistry::add_key_raw`] opens by its
+    /// bytes, like a real backend opens by the stored name rather than its decoded text.
+    fn open_entry_raw(
+        &self,
+        parent: &RawKey,
+        name: &RegString,
+    ) -> crate::err::ForensicResult<RawKey> {
+        let parent_path = self.path_of_raw(parent)?;
+        match self
+            .cell_at(&parent_path)
+            .and_then(|cell| cell.key_entry_named(name))
+        {
+            Some(entry) => {
+                let handle_id = self.increase_counter();
+                self.cached
+                    .lock()
+                    .expect("TestingRegistry cache lock poisoned")
+                    .insert(handle_id, format!("{parent_path}\\{entry}"));
+                Ok(RawKey::from_raw(handle_id as u64))
+            }
+            None => self.open_child_raw(parent, name.as_str()),
+        }
+    }
+
+    /// By the stored name; see [`Self::open_entry_raw`].
+    fn read_entry_raw(
+        &self,
+        key: &RawKey,
+        name: &RegString,
+    ) -> crate::err::ForensicResult<RegValue> {
+        let path = self.path_of_raw(key)?;
+        let cell = self.cell_at(&path);
+        match cell.and_then(|cell| Some(cell.values.get(&cell.value_entry_named(name)?)?.clone())) {
+            Some(value) => Ok(value),
+            None => self.read_raw(key, name.as_str()),
+        }
+    }
+
     fn values_iter_raw<'a>(
         &'a self,
         key: &RawKey,
@@ -402,7 +512,7 @@ impl Registry for TestingRegistry {
             Some(cell) => Box::new(
                 cell.values
                     .iter()
-                    .map(|(name, value)| Ok((RegString::from_text(name.as_str()), value.clone()))),
+                    .map(|(name, value)| Ok((cell.listed_name(name), value.clone()))),
             ),
             None => Box::new(std::iter::empty()),
         })
@@ -634,5 +744,49 @@ mod new_registry_trait_tests {
         // A missing key is still a typed not-found error, whatever the spelling.
         let missing = reg.key(r"HKEY_LOCAL_MACHINE\SOFTWARE\Nope").unwrap_err();
         assert!(missing.is_registry_not_found());
+    }
+
+    #[test]
+    fn a_lossy_name_lists_with_its_bytes_and_reopens_by_them() {
+        use crate::traits::registry::RegistryExt;
+        // An unpaired surrogate, then "A": both names decode to "\u{FFFD}A".
+        let first = RegString::utf16le(vec![0x00, 0xD8, 0x41, 0x00]);
+        let second = RegString::utf16le(vec![0x01, 0xD8, 0x41, 0x00]);
+        assert!(first.is_lossy() && first.as_str() == second.as_str());
+
+        let mut reg = TestingRegistry::new();
+        reg.add_value_raw(r"HKLM\Soft", first.clone(), RegValue::DWord(1));
+        reg.add_value_raw(r"HKLM\Soft", second.clone(), RegValue::DWord(2));
+        let child = reg.add_key_raw(r"HKLM\Soft", first.clone());
+        reg.add_value(&child, "Inside", RegValue::DWord(3));
+
+        let key = reg.key(r"HKLM\Soft").unwrap();
+        let values = key.values().unwrap();
+        assert_eq!(
+            values.len(),
+            2,
+            "two malformed names that decode alike stay two values"
+        );
+        assert!(
+            values
+                .iter()
+                .any(|(n, v)| *n == first && *v == RegValue::DWord(1))
+        );
+        assert!(
+            values
+                .iter()
+                .any(|(n, v)| *n == second && *v == RegValue::DWord(2))
+        );
+        assert_eq!(key.value_of(&second).unwrap(), RegValue::DWord(2));
+
+        let entries = key.keys().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, first);
+        let opened = key.open_entry(&entries[0]).unwrap();
+        assert_eq!(opened.value("Inside").unwrap(), RegValue::DWord(3));
+        assert!(
+            key.open(first.as_str()).is_err(),
+            "the decoded text is not the name"
+        );
     }
 }

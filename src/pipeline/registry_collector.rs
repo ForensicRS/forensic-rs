@@ -27,7 +27,7 @@ use crate::provenance::{Acquisition, Recovery, SourceHandle, SourceKey};
 use crate::traits::forensic::{
     ArtifactParserFactory, FieldSpec, FieldType, ParserDescriptor, ParserRun,
 };
-use crate::traits::registry::{RegValue, Registry, RegistryExt};
+use crate::traits::registry::{KeyPath, RegValue, Registry, RegistryExt};
 
 /// Registration id of [`RegistryCollector`].
 pub const PARSER_ID: &str = "core.registry_collector";
@@ -102,7 +102,9 @@ enum Read {
 }
 
 /// Every key to read, keyed by path and what to read there.
-type Plan = BTreeMap<(String, Read), Target>;
+/// Keyed by the matched key (its stored names, so a key whose name decodes lossily is reopened by
+/// them) and what to read there; ordered by the key's path text.
+type Plan = BTreeMap<(KeyPath, Read), Target>;
 
 /// One key to read, and for whom.
 struct Target {
@@ -137,18 +139,20 @@ impl ArtifactParserFactory for RegistryCollector {
             })
         });
         let mut sources: BTreeMap<String, SourceHandle> = BTreeMap::new();
-        for (key, _) in targets.keys() {
-            if !sources.contains_key(key) {
+        for (path, _) in targets.keys() {
+            let key = path.to_string();
+            if let std::collections::btree_map::Entry::Vacant(slot) = sources.entry(key) {
                 let source = match &live {
                     Some(live) => live.clone(),
-                    None => ctx.register_source(SourceKey::Path(key.clone())),
+                    None => ctx.register_source(SourceKey::Path(slot.key().clone())),
                 };
-                sources.insert(key.clone(), source);
+                slot.insert(source);
             }
         }
 
         let mut out: Vec<ForensicResult<ForensicData>> = std::mem::take(&mut head);
-        for ((key, read), target) in targets {
+        for ((path, read), target) in targets {
+            let key = path.to_string();
             let Some(source) = sources.get(&key) else {
                 continue;
             };
@@ -179,7 +183,7 @@ impl ArtifactParserFactory for RegistryCollector {
             // A read error names the key: the registry error types carry no path of their own
             // for anything but a missing key or value, and those are no match, not errors.
             let at = |e: ForensicError| ForensicError::other(PARSER_ID, format!("{key}: {e}"));
-            let opened = match registry.key(&key) {
+            let opened = match registry.open_key_path(&path) {
                 Ok(opened) => opened,
                 Err(e) if e.is_registry_not_found() => continue,
                 Err(e) => {
@@ -256,16 +260,16 @@ fn plan(
                 format!("{}: expanding {pattern}: {e}", def.name),
             ))
         };
-        let mut found: Vec<((String, Read), Option<String>)> = Vec::new();
+        let mut found: Vec<((KeyPath, Read), Option<String>)> = Vec::new();
         for key in &expansion.keys {
-            match registry.expand_key_pattern(&key.pattern) {
+            match registry.expand_key_pattern_paths(&key.pattern) {
                 Ok(paths) => {
                     found.extend(paths.into_iter().map(|p| ((p, Read::Key), key.sid.clone())))
                 }
                 Err(e) => errors.push(at(&key.pattern, e)),
             }
             if let Some(parent) = key.pattern.strip_suffix("\\*") {
-                match registry.expand_key_pattern(parent) {
+                match registry.expand_key_pattern_paths(parent) {
                     Ok(paths) => found.extend(
                         paths
                             .into_iter()
@@ -276,7 +280,7 @@ fn plan(
             }
         }
         for value in &expansion.values {
-            match registry.expand_key_pattern(&value.key) {
+            match registry.expand_key_pattern_paths(&value.key) {
                 Ok(paths) => found.extend(
                     paths
                         .into_iter()
@@ -559,6 +563,39 @@ mod tests {
         assert!(updater.field(REGISTRY_KEY_LAST_WRITE).is_some());
         // A key's last write is not the value's event time.
         assert!(updater.field(crate::dictionary::TIMESTAMP).is_none());
+    }
+
+    #[test]
+    fn keys_whose_names_decode_alike_are_each_read_by_their_stored_name() {
+        let mut reg = registry();
+        let run_key = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run";
+        for (bytes, n) in [
+            ([0x00u8, 0xD8, 0x41, 0x00], 1u32),
+            ([0x01, 0xD8, 0x41, 0x00], 2),
+        ] {
+            let child = reg.add_key_raw(
+                run_key,
+                crate::traits::registry::RegString::utf16le(bytes.to_vec()),
+            );
+            reg.add_value(&child, "Payload", RegValue::DWord(n));
+        }
+        let records = run(&TriageSources::builder()
+            .registry(Arc::new(reg))
+            .catalog(catalog())
+            .acquisition(Acquisition::ImageRead)
+            .build());
+        let mut payloads: Vec<String> = records
+            .iter()
+            .filter(|r| text(r, REGISTRY_VALUE) == Some("Payload"))
+            .map(|r| format!("{:?}", r.field("registry.data.strings")))
+            .collect();
+        payloads.sort();
+        assert_eq!(
+            payloads.len(),
+            2,
+            "both keys are read, not one twice or none: {payloads:?}"
+        );
+        assert_ne!(payloads[0], payloads[1]);
     }
 
     #[test]

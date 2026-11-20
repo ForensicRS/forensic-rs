@@ -63,8 +63,8 @@ pub mod raw;
 pub mod string;
 pub mod windows;
 pub use raw::{
-    KeyEntry, KeyInfo, OwnedRegKey, PredefinedHive, RawKey, RecoverDeleted, RecoveredKey,
-    RecoveredValue, RegKey, Registry, RegistryExt,
+    KeyEntry, KeyInfo, KeyPath, KeySegment, OwnedRegKey, PredefinedHive, RawKey, RecoverDeleted,
+    RecoveredKey, RecoveredValue, RegKey, Registry, RegistryExt,
 };
 pub use string::{RegEncoding, RegMultiString, RegString};
 
