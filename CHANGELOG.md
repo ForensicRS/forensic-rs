@@ -142,6 +142,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exactly the assertions core's own backends run.
 - `utils::win::decompress::lznt1::decompress_bounded(input, out, max_out)`: LZNT1 with an output
   cap, for attacker-influenced input.
+- `utils::win::decompress::{lz77, xpress_huff}::decompress_bounded(input, out, output_size)`:
+  LZ77 and LZ77+Huffman stop at the declared output size and return how many bytes they
+  appended. `xpress_huff::decompress` still takes the size from `out`'s spare capacity.
 
 - `DeletedFiles` and `DeletedEntry` (`src/traits/vfs.rs`), discovered through the defaulted
   `FileSystem::as_deleted()`: files a filesystem still describes after deletion (a free `$MFT`
@@ -379,6 +382,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `src/notifications/` (`Notifier`, `Notification`, `NotificationType`, `Priority`, `notify!`/`notify_low!`/`notify_info!`/`notify_informational!`/`notify_medium!`/`notify_high!`/`notify_critical!`, `initialize_notifier()`, `testing_notifier_dummy()`): removed entirely, not deprecated. It was a thread-local channel that silently dropped every message unless a receiver was explicitly installed (`Notifier::default()` opened a channel and immediately dropped the receiver), had zero call sites in `src/`, and duplicated `Finding`/`FindingSeverity`/`FindingCategory` less safely. Forensic alerts go through `Finding` (routed to every `TriageSink`, can't silently no-op) instead.
 
 ### Fixed
+
+- `utils::win::decompress::{lz77, xpress_huff}` panicked, looped forever or grew without bound on
+  damaged input (ported from the MIT-licensed ys-prefetch-parser fork of frnsc-prefetch,
+  Yamato Security, `7dd4b36`):
+  - Xpress-Huffman ignored the 32-bit match length that a 16-bit length of 0 announces
+    ([MS-XCA] 2.2.4), so such a match was decoded as 3 bytes.
+  - Xpress-Huffman matches weren't capped by the output size.
+  - An invalid code-length table indexed past the tree nodes.
+  - A stream too short for its table returned "no progress" and looped forever.
+  - Both decoders indexed past their input, and a back-reference could reach before this call's
+    output.
+  They are now errors, not panics, and a match never writes past the output size.
 
 - `windows::users` expands a leading `%SystemDrive%` (and `%windir%`) in `ProfileImagePath`, as
   Vista and later write it; profile paths used to keep the literal variable.
