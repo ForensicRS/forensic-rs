@@ -202,16 +202,16 @@ impl SpillStore for MemorySpillStore {
         src: &mut dyn Read,
         size_hint: Option<u64>,
     ) -> ForensicResult<Box<dyn VirtualFile>> {
-        if let Some(hint) = size_hint {
-            if hint as usize > self.limit {
-                return Err(ForensicError::limit_exceeded(
-                    "MemorySpillStore",
-                    LimitExceeded::MaterializedBytes {
-                        at: hint,
-                        max: self.limit as u64,
-                    },
-                ));
-            }
+        if let Some(hint) = size_hint
+            && hint as usize > self.limit
+        {
+            return Err(ForensicError::limit_exceeded(
+                "MemorySpillStore",
+                LimitExceeded::MaterializedBytes {
+                    at: hint,
+                    max: self.limit as u64,
+                },
+            ));
         }
         // Read one byte past the limit to detect an unbounded/lying
         // size_hint without ever holding more than limit+1 bytes.

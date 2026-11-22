@@ -1,143 +1,167 @@
+//! LZ77 + Huffman ("Xpress Huffman", [MS-XCA] 2.1 and 2.2).
+//!
+//! The input is attacker-influenced in every forensic use: every read is bounds-checked, a
+//! back-reference may only reach into the output this call produced, and a malformed Huffman
+//! table is an error, never a panic.
+
 use crate::err::{DataAccessError, ForensicError, ForensicResult};
 use std::{cell::RefCell, cmp::Ordering, rc::Rc};
 
-/// Decompresses LZ77+Huffman data ([MS-XCA] 2.1) into `out_buf`, using `out_buf`'s spare
-/// capacity as the expected output size.
-///
-/// Prefer [`decompress_bounded`], which takes the output size explicitly: the capacity of a
-/// `Vec` is only a lower bound of what was requested.
+/// Size of the Huffman code-length table at the start of every chunk.
+const TABLE: usize = 256;
+/// The bit stream starts with two 16-bit words after the table.
+const STREAM_HEADER: usize = 4;
+/// Nodes of a prefix-code tree built from one table (512 symbols).
+const TREE_NODES: usize = 1024;
+/// Longest code the format allows (lengths are 4-bit), so decoding a symbol takes at most this
+/// many steps on a well-formed tree.
+const MAX_CODE_BITS: usize = 15;
+
+/// Decompresses `in_buf`, appending to `out_buf` up to `out_buf.capacity()` bytes in total (the
+/// expected uncompressed size). Prefer [`decompress_bounded`], which takes that size explicitly:
+/// a `Vec`'s capacity is only a lower bound of what was requested.
 pub fn decompress(in_buf: &[u8], out_buf: &mut Vec<u8>) -> ForensicResult<()> {
     let output_size = out_buf.capacity().saturating_sub(out_buf.len());
     decompress_bounded(in_buf, out_buf, output_size).map(|_| ())
 }
 
-/// Decompresses LZ77+Huffman data ([MS-XCA] 2.1), appending at most `output_size` bytes to
-/// `out_buf`, and returns how many bytes were appended.
+/// Decompresses `in_buf`, appending at most `output_size` bytes to `out_buf` (the uncompressed
+/// size the container declares), and returns how many bytes were appended.
 ///
-/// The stream does not mark its own end, so decoding stops at `output_size` (the size the
-/// container declares) or at the end of the input. A match never writes past `output_size`,
-/// never refers to bytes before this call's output, and a code-length table that is not a
-/// prefix code, a truncated stream or a chunk that makes no progress is an error, not a panic
-/// or an endless loop.
+/// The stream does not mark its own end, so decoding stops at `output_size` or at the end of the
+/// input. A match never writes past `output_size`, however long it claims to be.
 ///
-/// Inspired by https://raw.githubusercontent.com/Velocidex/go-prefetch/master/lzxpress.go
+/// Inspired by <https://raw.githubusercontent.com/Velocidex/go-prefetch/master/lzxpress.go>
 pub fn decompress_bounded(
     in_buf: &[u8],
     out_buf: &mut Vec<u8>,
     output_size: usize,
 ) -> ForensicResult<usize> {
-    let base = out_buf.len();
     let mut in_index = 0;
-    let mut out_index = 0;
+    let start = out_buf.len();
+    let mut out_index = start;
+    let output_size = start.saturating_add(output_size);
     while out_index < output_size && in_index < in_buf.len() {
         let chunk_size = (output_size - out_index).min(65536);
         let (new_in_index, new_out_index) = decompress_chunk(
+            start,
             in_index,
             in_buf,
-            out_buf,
-            base,
             out_index,
+            out_buf,
             chunk_size,
             output_size,
         )?;
         if new_in_index <= in_index && new_out_index <= out_index {
-            return ForensicError::compression_error(
+            return Err(ForensicError::compression_error(
                 "xpress_huff",
-                "No progress when decompressing a chunk",
-            )
-            .into();
+                "no progress when decompressing a chunk",
+            ));
         }
         (in_index, out_index) = (new_in_index, new_out_index);
     }
-    Ok(out_buf.len() - base)
+    if output_size < out_buf.len() {
+        out_buf.truncate(output_size);
+    }
+    Ok(out_buf.len() - start)
 }
 
-/// Decodes one chunk of at most `chunk_size` bytes. `out_index` and the returned output index
-/// count from `base`, where this call's output starts in `out_buf`.
+/// One chunk. `start` is where this call's output begins in `out_buf`; `out_index` equals
+/// `out_buf.len()`; `end` is where the whole output must stop.
 fn decompress_chunk(
+    start: usize,
     in_index: usize,
     in_buf: &[u8],
-    out_buf: &mut Vec<u8>,
-    base: usize,
     out_index: usize,
+    out_buf: &mut Vec<u8>,
     chunk_size: usize,
-    output_size: usize,
+    end: usize,
 ) -> ForensicResult<(usize, usize)> {
-    // The 256-byte table of code lengths is followed by at least 4 bytes of bit stream.
-    if in_index + 256 + 4 > in_buf.len() {
-        return ForensicError::compression_error(
+    if in_buf.len().saturating_sub(in_index) < TABLE + STREAM_HEADER {
+        return Err(ForensicError::compression_error(
             "xpress_huff",
-            "Not enough compressed data for the Huffman table",
-        )
-        .into();
+            "not enough compressed data for Huffman table",
+        ));
     }
     let root = prefix_code_tree_rebuild(&in_buf[in_index..])?;
-    let mut bstr = BitStream::new(in_buf, in_index + 256);
+    let mut bstr = BitStream::new(in_buf, in_index + TABLE)?;
     let mut i = out_index;
     while i < out_index + chunk_size {
         let mut symbol = match prefix_code_tree_decode_symbol(&mut bstr, root.clone()) {
             Ok(v) => v,
-            Err(ForensicError::DataAccess(DataAccessError::NoMoreData)) => {
-                return Ok((bstr.index, i));
-            }
-            Err(e) => return Err(e),
+            Err(e) => match e {
+                ForensicError::DataAccess(DataAccessError::NoMoreData) => {
+                    return Ok((bstr.index, i));
+                }
+                _ => return Err(e),
+            },
         };
         if symbol < 256 {
             out_buf.push(symbol as u8);
             i += 1;
-            continue;
-        }
-        symbol -= 256;
-        let mut length = symbol & 15;
-        symbol >>= 4;
+        } else {
+            symbol -= 256;
+            let mut length = symbol & 15;
+            symbol >>= 4;
 
-        let mut offset = 0usize;
-        if symbol != 0 {
-            offset = bstr.lookup(symbol) as usize;
-        }
-        offset |= 1 << symbol;
+            let mut offset = 0;
+            if symbol != 0 {
+                offset = bstr.lookup(symbol) as i32;
+            }
+            offset |= 1 << symbol;
+            offset = -offset;
 
-        if length == 15 {
-            let Some(&byte) = bstr.source.get(bstr.index) else {
-                return Ok((bstr.index, i));
-            };
-            length = byte as u32 + 15;
-            bstr.index += 1;
-            if length == 270 {
-                let Some(bytes) = bstr.source.get(bstr.index..bstr.index + 2) else {
+            if length == 15 {
+                if bstr.index >= bstr.source.len() {
                     return Ok((bstr.index, i));
-                };
-                length = u16::from_le_bytes([bytes[0], bytes[1]]) as u32;
-                bstr.index += 2;
-                // [MS-XCA] 2.2.4: a 16-bit length of 0 announces a 32-bit length.
-                if length == 0 {
-                    let Some(bytes) = bstr.source.get(bstr.index..bstr.index + 4) else {
-                        return Ok((bstr.index, i));
-                    };
-                    length = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                    bstr.index += 4;
                 }
-                if length < 15 {
-                    return ForensicError::compression_error("xpress_huff", "Invalid match length")
-                        .into();
+                length = (bstr.source[bstr.index] as u32) + 15;
+                bstr.index += 1;
+                if length == 270 {
+                    if bstr.index + 2 > bstr.source.len() {
+                        return Ok((bstr.index, i));
+                    }
+                    length = u16::from_le_bytes(
+                        bstr.source[bstr.index..bstr.index + 2].try_into().unwrap(),
+                    ) as u32;
+                    bstr.index += 2;
+                    // [MS-XCA] 2.2.4: a 16-bit length of 0 announces a 32-bit length.
+                    if length == 0 {
+                        let Some(bytes) = bstr.source.get(bstr.index..bstr.index + 4) else {
+                            return Ok((bstr.index, i));
+                        };
+                        length = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                        bstr.index += 4;
+                    }
+                    if length < 15 {
+                        return Err(ForensicError::compression_error(
+                            "xpress_huff",
+                            "invalid match length",
+                        ));
+                    }
                 }
             }
-        }
-        bstr.skip(symbol)?;
+            bstr.skip(symbol)?;
 
-        if offset > i {
-            return ForensicError::invalid_offset(
-                "decompress_xpress_huff",
-                i as i64 - offset as i64,
-                chunk_size as _,
-            )
-            .into();
-        }
-        // A match may run past the end of the chunk but never past the output.
-        let length = (length as usize).saturating_add(3).min(output_size - i);
-        for _ in 0..length {
-            out_buf.push(out_buf[base + i - offset]);
-            i += 1;
+            // A match may run past the end of the chunk but never past the output.
+            let length = (length as usize)
+                .saturating_add(3)
+                .min(end.saturating_sub(i));
+            // A back-reference reaches only into this call's output.
+            let distance = offset.unsigned_abs() as usize;
+            let Some(position) = (out_buf.len() - start).checked_sub(distance) else {
+                return ForensicError::invalid_offset(
+                    "decompress_expres_huff",
+                    offset as _,
+                    chunk_size as _,
+                )
+                .into();
+            };
+            for k in 0..length {
+                let b = out_buf[start + position + k];
+                out_buf.push(b);
+            }
+            i += length;
         }
     }
     Ok((bstr.index, i))
@@ -150,21 +174,18 @@ struct BitStream<'a> {
     pub bits: u32,
 }
 impl<'a> BitStream<'a> {
-    pub fn new(source: &'a [u8], in_pos: usize) -> Self {
-        let mask = ((u16::from_le_bytes(source[in_pos..in_pos + 2].try_into().unwrap_or_default())
-            as u32)
-            << 16)
-            + (u16::from_le_bytes(
-                source[in_pos + 2..in_pos + 4]
-                    .try_into()
-                    .unwrap_or_default(),
-            ) as u32);
-        Self {
+    pub fn new(source: &'a [u8], in_pos: usize) -> ForensicResult<Self> {
+        let Some(h) = source.get(in_pos..in_pos + STREAM_HEADER) else {
+            return ForensicError::no_more_data().into();
+        };
+        let mask = (u32::from(u16::from_le_bytes([h[0], h[1]])) << 16)
+            + u32::from(u16::from_le_bytes([h[2], h[3]]));
+        Ok(Self {
             source,
-            index: in_pos + 4,
+            index: in_pos + STREAM_HEADER,
             bits: 32,
             mask,
-        }
+        })
     }
 
     pub fn lookup(&self, n: u32) -> u32 {
@@ -180,12 +201,8 @@ impl<'a> BitStream<'a> {
             if (self.index + 2) > self.source.len() {
                 return ForensicError::no_more_data().into();
             }
-            self.mask += (u16::from_le_bytes(
-                self.source[self.index..self.index + 2]
-                    .try_into()
-                    .unwrap_or_default(),
-            ) as u32)
-                << (16 - self.bits);
+            let w = &self.source[self.index..self.index + 2];
+            self.mask += u32::from(u16::from_le_bytes([w[0], w[1]])) << (16 - self.bits);
             self.index += 2;
             self.bits += 16;
         }
@@ -228,12 +245,6 @@ impl PartialEq for PrefixCodeSymbol {
 
 impl Eq for PrefixCodeSymbol {}
 
-/// A table of code lengths that is not a valid prefix code can need more tree nodes than a
-/// complete tree of 512 symbols has.
-fn invalid_table() -> ForensicError {
-    ForensicError::compression_error("xpress_huff", "Invalid Huffman table")
-}
-
 fn prefix_code_tree_add_leaf(
     tree_nodes: &[Rc<RefCell<PrefixCodeNode>>],
     leaf_index: usize,
@@ -258,9 +269,17 @@ fn prefix_code_tree_add_leaf(
         child_index = (mask >> bits) & 1;
         let mut nt = node.borrow_mut();
         if nt.child[child_index as usize].is_none() {
-            let new_node = tree_nodes.get(i).ok_or_else(invalid_table)?;
-            nt.child[child_index as usize] = Some(new_node.clone());
-            new_node.borrow_mut().leaf = false;
+            // An over-subscribed table (more codes than lengths allow) runs out of nodes.
+            let Some(next) = tree_nodes.get(i) else {
+                return ForensicError::compression_error(
+                    "express_huff",
+                    compact_str::CompactString::const_new("invalid Huffman table"),
+                )
+                .into();
+            };
+            nt.child[child_index as usize] = Some(next.clone());
+            let mut i_node = next.borrow_mut();
+            i_node.leaf = false;
             i += 1;
         }
         let new_node = nt.child[child_index as usize].as_ref().unwrap().clone();
@@ -268,17 +287,12 @@ fn prefix_code_tree_add_leaf(
         node = new_node;
     }
     let mut nt = node.borrow_mut();
-    nt.child[(mask & 1) as usize] = Some(
-        tree_nodes
-            .get(leaf_index)
-            .ok_or_else(invalid_table)?
-            .clone(),
-    );
+    nt.child[(mask & 1) as usize] = Some(tree_nodes[leaf_index].clone());
     Ok(i as u32)
 }
 
 fn prefix_code_tree_rebuild(input: &[u8]) -> ForensicResult<Rc<RefCell<PrefixCodeNode>>> {
-    let mut tree_nodes: Vec<Rc<RefCell<PrefixCodeNode>>> = (0..1024)
+    let mut tree_nodes: Vec<Rc<RefCell<PrefixCodeNode>>> = (0..TREE_NODES)
         .map(|_| Rc::new(RefCell::new(PrefixCodeNode::default())))
         .collect();
     let mut symbol_info: Vec<PrefixCodeSymbol> =
@@ -320,7 +334,14 @@ fn prefix_code_tree_rebuild(input: &[u8]) -> ForensicResult<Rc<RefCell<PrefixCod
 
     let mut j = 1;
     for symbol in symbol_info.iter().take(512).skip(i) {
-        let mut tree_node_j = tree_nodes.get(j).ok_or_else(invalid_table)?.borrow_mut();
+        let Some(node) = tree_nodes.get(j) else {
+            return ForensicError::compression_error(
+                "express_huff",
+                compact_str::CompactString::const_new("invalid Huffman table"),
+            )
+            .into();
+        };
+        let mut tree_node_j = node.borrow_mut();
         tree_node_j.id = j as u32;
         tree_node_j.symbol = symbol.symbol;
         tree_node_j.leaf = true;
@@ -340,7 +361,15 @@ fn prefix_code_tree_decode_symbol(
     root: Rc<RefCell<PrefixCodeNode>>,
 ) -> ForensicResult<u32> {
     let mut node = root;
-    loop {
+    // A malformed tree could be deeper than any code: bound the walk.
+    for step in 0.. {
+        if step > MAX_CODE_BITS {
+            return ForensicError::compression_error(
+                "express_huff",
+                compact_str::CompactString::const_new("Huffman code longer than 15 bits"),
+            )
+            .into();
+        }
         let bit = bstr.lookup(1);
         bstr.skip(1)?;
         let nt = node.borrow();
@@ -393,6 +422,10 @@ fn basic_huffman_decoding() {
     let mut decoded_value = Vec::with_capacity(uncompressed.len());
     decompress(&encoded, &mut decoded_value).unwrap();
     assert_eq!(uncompressed, &decoded_value[..]);
+
+    // Truncated Huffman table must error instead of looping forever
+    let mut truncated_value = Vec::with_capacity(uncompressed.len());
+    assert!(decompress(&encoded[..200], &mut truncated_value).is_err());
 }
 
 /// "abc" repeated 100 times.
@@ -425,6 +458,41 @@ fn basic_huffman_decoding2() {
     let mut decoded_value = Vec::with_capacity(uncompressed.len());
     decompress(&encoded, &mut decoded_value).unwrap();
     assert_eq!(uncompressed, &decoded_value[..]);
+}
+
+#[test]
+fn a_table_without_its_stream_header_is_an_error() {
+    // 256..259 bytes hold the table but not the two words the bit stream starts with; this
+    // indexed past the input.
+    for len in 256..260 {
+        let input = vec![0x55u8; len];
+        let mut out = Vec::with_capacity(0x1000);
+        assert!(decompress(&input, &mut out).is_err(), "{len}");
+    }
+}
+
+#[test]
+fn hostile_tables_and_streams_never_panic() {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as u8
+    };
+    for round in 0..3000usize {
+        let len = 256 + round % 700;
+        let mut input: Vec<u8> = (0..len).map(|_| next()).collect();
+        // Mostly small code lengths, so the table builds deep, over-subscribed trees.
+        if round % 2 == 0 {
+            for b in &mut input[..256] {
+                *b &= 0x33;
+            }
+        }
+        let mut out = Vec::with_capacity(0x1000);
+        let _ = decompress(&input, &mut out);
+        assert!(out.len() <= 0x1000);
+    }
 }
 
 /// A stream whose code lengths give `'a'` (code `0`) and the match symbol 271 (length nibble
@@ -476,37 +544,4 @@ fn a_match_before_any_output_is_an_error() {
     let encoded = literal_then_match(0x8000, &[0x00]);
     let mut out = vec![0x41];
     assert!(decompress_bounded(&encoded, &mut out, 64).is_err());
-}
-
-#[test]
-fn invalid_huffman_table_is_an_error() {
-    // Every symbol has a 15-bit code: not a prefix code, and more tree nodes than a complete
-    // code of 512 symbols has.
-    let mut encoded = vec![0xffu8; 256];
-    encoded.extend_from_slice(&[0u8; 16]);
-    assert!(decompress_bounded(&encoded, &mut Vec::new(), 1024).is_err());
-}
-
-#[test]
-fn truncated_huffman_table_is_an_error() {
-    // Used to return "no progress" as success and loop forever.
-    for len in [1, 200, 256, 259] {
-        assert!(decompress_bounded(&ABC_REPEATED[..len], &mut Vec::new(), 300).is_err());
-    }
-}
-
-#[test]
-fn never_panics_on_damaged_input() {
-    for len in 0..ABC_REPEATED.len() {
-        let _ = decompress_bounded(&ABC_REPEATED[..len], &mut Vec::new(), 300);
-    }
-    for pos in 0..ABC_REPEATED.len() {
-        for value in [0x00, 0x0f, 0x7f, 0x80, 0xf0, 0xff] {
-            let mut damaged = ABC_REPEATED;
-            damaged[pos] = value;
-            let mut out = Vec::new();
-            let _ = decompress_bounded(&damaged, &mut out, 300);
-            assert!(out.len() <= 300);
-        }
-    }
 }

@@ -1148,17 +1148,16 @@ impl Server {
                                         &content,
                                         &resource_id.path,
                                         &cancellation,
-                                    ) {
-                                        if let serde_json::Value::Object(map) = &mut value {
-                                            map.insert(
-                                                "mount_uri".to_string(),
-                                                serde_json::Value::String(mount_child_uri(
-                                                    &resource_id.provider,
-                                                    &resource_id.path,
-                                                    "",
-                                                )),
-                                            );
-                                        }
+                                    ) && let serde_json::Value::Object(map) = &mut value
+                                    {
+                                        map.insert(
+                                            "mount_uri".to_string(),
+                                            serde_json::Value::String(mount_child_uri(
+                                                &resource_id.provider,
+                                                &resource_id.path,
+                                                "",
+                                            )),
+                                        );
                                     }
                                     Ok(value)
                                 }

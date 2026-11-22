@@ -1898,6 +1898,17 @@ impl ForensicError {
         }
     }
 
+    /// Whether the source or backend does not provide or handle this at all
+    /// ([`ForensicError::Unsupported`]), as opposed to failing to read it. Looks through context
+    /// wrappers.
+    pub fn is_unsupported(&self) -> bool {
+        match self {
+            Self::Unsupported { .. } => true,
+            Self::Contextualized { inner, .. } => inner.is_unsupported(),
+            _ => false,
+        }
+    }
+
     /// Whether this is a filesystem path that doesn't exist: either
     /// [`DataAccessError::PathNotFound`] or an I/O error of kind
     /// [`std::io::ErrorKind::NotFound`]. Looks through
@@ -1971,7 +1982,10 @@ impl ForensicError {
         Self::LimitExceeded { operation, limit }
     }
 
-    /// The input is recognized but cannot be handled by this build/backend.
+    /// The input is recognized but cannot be handled by this build/backend, or the source does
+    /// not provide this kind of data at all (a memory backend without handles). Distinct from
+    /// missing data: nothing is missing from the evidence. Test for it with
+    /// [`Self::is_unsupported`].
     pub fn unsupported(
         feature: impl Into<CompactString>,
         context: impl Into<CompactString>,

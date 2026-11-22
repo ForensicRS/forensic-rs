@@ -12,6 +12,7 @@ mod events;
 mod factories;
 mod hooks;
 pub mod logging;
+mod memory;
 mod parser;
 mod registry;
 pub mod registry_walk;
@@ -23,6 +24,9 @@ pub use events::{TestingEventLogReader, basic_event_log};
 pub use factories::TestingFormatFactory;
 pub use hooks::TestingProviderHook;
 pub use logging::{CapturedLog, LogCapture, capture_logs, init_testing_logger};
+pub use memory::{
+    InMemoryPagingFile, InMemoryPhysicalMemory, TestingAddressSpace, TestingMemoryImage,
+};
 pub use parser::{CollectingOutput, TestParserFactory, TestParserFactoryBuilder, collect_run};
 pub use registry::{MountedCell, TestingRegistry};
 pub use registry_walk::{assert_registry_walk, registry_walk};

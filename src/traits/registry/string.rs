@@ -43,7 +43,7 @@ pub struct RegString {
 }
 
 fn decode_utf16le(raw: &[u8]) -> (String, bool) {
-    let mut lossy = raw.len() % 2 != 0;
+    let mut lossy = !raw.len().is_multiple_of(2);
     let units = (0..raw.len() / 2).map(|i| u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]]));
     let mut text = String::with_capacity(raw.len() / 2);
     for decoded in char::decode_utf16(units) {
@@ -55,7 +55,7 @@ fn decode_utf16le(raw: &[u8]) -> (String, bool) {
             }
         }
     }
-    if raw.len() % 2 != 0 {
+    if !raw.len().is_multiple_of(2) {
         text.push(char::REPLACEMENT_CHARACTER);
     }
     (text, lossy)

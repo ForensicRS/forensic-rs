@@ -33,6 +33,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by `ErrorKind` (a missing key or file is `NotFound`, no longer `Internal`), without leaking the
   backend's message.
 
+- The memory-forensics contract (`src/memory/`, in the prelude), so any memory backend can
+  plug in and analyzers, parsers and tools written against it work on every backend:
+  - `Va`, `Pa` (checked arithmetic only, serialized as `"0x…"`), `PageSize`;
+    `Va::is_canonical` / `is_upper_half` for a space's `AddressSpace::va_bits` (48 by default
+    for 8-byte pointers, 57 for 5-level paging);
+  - `Validity`, `Backing`, `ReadReport`: which bytes of a read are real, run by run;
+  - `PhysicalMemory`, `PhysRange`, `MemoryInputInfo`: the captured physical memory;
+  - `PagingFile`, `PagingFiles`: paging files supplied next to the capture (`pagefile.sys`,
+    `swapfile.sys`), keyed by the OS's paging-file number, so a `Translation::PageFile` page
+    reads as `Paged { data: true }`;
+  - `AddressSpace`, `Translation` (including `FileBacked` for pages of a mapped file),
+    `SpaceId`, `InvalidReason`, and `AddressSpaceExt` (typed and
+    bounded string reads returning `MemValue`). `read_bytes` refuses lengths above `MAX_READ`
+    (16 MiB) instead of allocating them; the string readers return `Bounded<T>`, which says
+    when the bound cut the string;
+  - `MemValue` (`Known` / `Unavailable(Validity)` / `Unsupported`), `MemLocation`,
+    `MemRecordMeta`, `RecordSource`, `MemRecordKey`, `MemRecordKind`, and the typed records
+    `MemOsInfo`, `MemProcess`, `MemThread`, `MemModule`, `MemRegion` (+ `RegionKind`),
+    `MemHandle`;
+  - `MemoryImage` (with `as_registry`/`as_files` probes), `MemoryImageExt`, `MemorySpec`. Its
+    `provenance()` returns the store the records' provenance ids were minted in, so consumers
+    can resolve them. `MemRecordMeta::new` takes the record's validity (no default that could
+    claim a full read), and liveness is stated only by `PhysicalMemory::is_live`.
+    Kernel and process modules are separate kinds (`MemRecordKind::KernelModule`,
+    `ProcessModule`), one per method, and `os()` is optional like every other kind.
+- Memory integration points: `MountKind::Memory` / `Mounted::Memory` (+ `Mounted::as_memory`),
+  `Requirement::Memory(MemorySpec)` resolved by `ParseContext::resolve`,
+  `TriageSourcesBuilder::memory` / `TriageSources::memory` (the run's acquisition is then
+  `Acquisition::Memory`, or `LiveApi` for a live source), `CommonArtifact::Memory(MemoryArtifact)`,
+  `Locus::Memory` / `Locus::Physical`, `LocatorSegment::AddressSpace`,
+  `AnomalyFlags::INFERRED_LAYOUT` (`inferred_layout`), `EntityKind::{Thread, Module, Driver,
+  Handle}` with `EntityId::{thread, module, driver, handle}`, and the dictionary fields
+  `PROCESS_PARENT_PID`, `PROCESS_START`, `PROCESS_END`, `PROCESS_THREAD_ID`, `DLL_NAME`,
+  `DLL_PATH`, `MEMORY_VA`, `MEMORY_PA`, `MEMORY_VALIDITY`, `MEMORY_UNAVAILABLE`.
+- Memory test doubles: `InMemoryPhysicalMemory`, `InMemoryPagingFile`, `TestingAddressSpace`, `TestingMemoryImage`,
+  and `TestingFormatFactory::memory`.
+- The in-memory registry in a run, and identity that meets across readers:
+  - `MemoryImage::as_registry` returns an owned `Arc<dyn Registry>`, so a memory-only run
+    passes it to `TriageSourcesBuilder::registry` and every registry parser reads the in-memory
+    hives unchanged; `TestingMemoryImage::with_registry`;
+  - `MemOsInfo::computer_name`;
+  - `Registry::hive_source` (and `RegKey::hive_source` / `OwnedRegKey::hive_source`): the
+    source of the hive that holds a key, `None` by default. `RegistryCollector` registers
+    `SourceKey::Chain([hive, key path])` when the reader names one, so the same key read from
+    the disk hive and from memory is two sources;
+  - `traits::registry::canonical_key_path`: one form for a key path (short root designator,
+    `\REGISTRY\MACHINE` and `\REGISTRY\USER` included, single `\` separators, names
+    upper-cased). `EntityId::registry_key` uses it, so `HKEY_LOCAL_MACHINE\System` and
+    `HKLM\SYSTEM` are one key. `EntityId::process` and `EntityId::thread` hash the start time's
+    UTC instant (`<seconds>.<nanoseconds>`) instead of its `Debug` text, so one start time
+    recorded by two sources is one process.
+- Files recovered from memory in a run: `MemoryImage::as_files` returns an owned
+  `Arc<dyn FileSystem>`, so a memory-only run passes it to `TriageSourcesBuilder::vfs` and file
+  parsers read what memory holds of each file unchanged; `TestingMemoryImage::with_files`.
+- A memory capture's timeline:
+  - `TimelineRecordSink::with_locus`: a record's locus is part of its `EventId`, so records
+    that share a source (a memory capture's) no longer collapse into one event. The default
+    stays `Locus::Api`;
+  - `memory::record_locus`: `Locus::Memory` from a record's `memory.space` and `memory.va`,
+    else `Locus::Physical` from `memory.pa`; `dictionary::MEMORY_SPACE`;
+  - registry hives as typed memory records: `MemHive` (root path, file, last write),
+    `MemRecordKind::Hive`, `MemoryImage::hives`, `MemoryArtifact::Hive`,
+    `TestingMemoryImage::with_hive`.
+- `DataAccessError::Unsupported`, `ForensicError::unsupported` and `ForensicError::is_unsupported`:
+  "this source does not provide that data at all", distinct from data that is missing or failed
+  to read. `memory::unsupported(kind)`, which a `MemoryImage` returns for a record kind it does
+  not provide, now uses it.
 - Artifact locations (`src/catalog/`), in the ForensicArtifacts definition vocabulary:
   `ArtifactSource`, `ArtifactDefinition`, `SourceEntry`, `Os`, `Separator`,
   `RegistryValueRef`, the `ArtifactCatalog` trait and `SliceCatalog` (buildable as a `static`).
@@ -142,9 +209,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exactly the assertions core's own backends run.
 - `utils::win::decompress::lznt1::decompress_bounded(input, out, max_out)`: LZNT1 with an output
   cap, for attacker-influenced input.
-- `utils::win::decompress::{lz77, xpress_huff}::decompress_bounded(input, out, output_size)`:
-  LZ77 and LZ77+Huffman stop at the declared output size and return how many bytes they
-  appended. `xpress_huff::decompress` still takes the size from `out`'s spare capacity.
+- `utils::win::decompress::xpress_huff::decompress_bounded(input, out, output_size)`: takes the
+  declared output size explicitly and returns how many bytes it appended, like
+  `lz77::decompress_bounded`. `xpress_huff::decompress` still takes the size from `out`'s spare
+  capacity.
 
 - `DeletedFiles` and `DeletedEntry` (`src/traits/vfs.rs`), discovered through the defaulted
   `FileSystem::as_deleted()`: files a filesystem still describes after deletion (a free `$MFT`
@@ -287,23 +355,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `ForensicProvider::actions()` / `ResourceProvider::actions()`: per-node discovery of applicable command/tool IDs, so parsers and analyzers can attach custom commands to specific nodes/leafs (via `ProviderHook::action_ids()`/`virtual_action_ids()`) instead of being limited to the one default read. Purely a discovery link to already-registered `ForensicTool` IDs — invocation still goes through `CapabilityRegistry`'s existing `invoke_tool()`. `ScopedCapabilityRegistry::list_node_actions()` surfaces this on the capabilities/MCP side, filtered by the same access policy as `list_tools()`/`list_resources()`.
   - `TestingProviderHook` (`src/utils/testing/hooks.rs`) is now nesting-aware (`with_child(at, entry)` keyed by virtual path) and gained `with_action()`/`with_virtual_action()` for testing the new action-discovery methods.
 - `ForensicTimestamp`: Bitpacked u64 timestamp (8 bytes, microsecond precision, year 0-4095) with constructors for Windows FILETIME, Unix seconds/millis/micros, OLE Automation dates, WebKit/Chrome, HFS+, and Cocoa timestamps. Full bidirectional conversion with `Filetime`.
-- **Breaking**: `ForensicTimestamp` is now the canonical 16-byte, 16-byte-aligned timestamp with nanosecond precision, validated parts, optional UTC-offset metadata, provenance flags, and portable endian-specific byte encodings. `Timestamp128` aliases it. Framework timestamp carriers, including `Field::Date`, database values, VFS metadata, activities, timelines, event records, and registry metadata now retain this representation. `Filetime` remains an input-format adapter.
-- `VMetadata` timestamps migrated from `Option<usize>` (seconds) to `Option<ForensicTimestamp>` (microsecond precision).
-- **Breaking (RFC 0001 core trait redesign)**: `FileSystem`/`Registry` are rebuilt around a minimal, mechanical, `Send + Sync`, `&self`-based core trait per resource, an object-safe blanket "ext" trait for ergonomics, opt-in capability traits, and factory traits for construction. This replaces the `&mut self`-based `VirtualFileSystem`/`RegistryReader` traits entirely (not deprecated — removed) and is the headline breaking change of this release:
-  - `FPath`/`FPathBuf` (`src/core/path.rs`): a `/`-normalized, drive-aware, case-preserving evidence-path type distinct from `std::path::Path` (which carries host, not evidence, semantics). Case-insensitive comparison goes through `path_eq(a, b, CaseSensitivity)`, driven by the filesystem being analyzed, never by the path text itself.
-  - `FileSystem` (core, `&self`, `Send + Sync`): `open()`, `metadata()`, `read_dir()` (returns a lazy `Box<dyn Iterator<Item = ForensicResult<DirEntry>>>`), `source() -> SourceKind` (`Live`/`Image`/`Triage`/`Memory` — replaces the old bare `is_live(): bool`, which couldn't distinguish "absent from the evidence" from "never collected"), `case_sensitivity() -> CaseSensitivity`. `Arc<dyn FileSystem>` can now be shared across worker threads, which is what makes genuinely parallel image scanning possible — the old `&mut self` design could not do this.
-  - `FileSystemExt` (blanket-impl'd convenience layer): `read_all()`, `exists()`, `walk()` (a real lazy, `&self`-based streaming DFS with loop/hardlink detection via `FileId`, replacing `walk_dir`/`walk_dir_strict`/`walk_dir_best_effort`), `glob()`/`glob_iter()` (metachar-prefix-scoped, never enumerates a whole drive for a pattern like `C:/Users/*/NTUSER.DAT`).
-  - `DirEntry`, `VMetadata` (now carrying `MacbTimes`, `FileAttributes`, optional `FileId`, `allocated_size`), `AlternateStreams` and `Unallocated` capability traits (opt-in via `FileSystem::as_streams()`/`as_unallocated()`), `MountTable`/`OverlayFs` (longest-prefix and first-match layered filesystem composition). (An early `FileSystemFactory` trait for sniffing and mounting nested filesystems was introduced here and superseded before release by the unified `FormatFactory` — see below.)
-  - `Registry` (core, `&self`, `Send + Sync`): `root(PredefinedHive)`, `open_raw`/`close_raw`/`read_raw`/`values_raw`/`keys_raw`/`info_raw`, all keyed by an opaque, non-`Clone` `RawKey`. `RegKey<'r>` is a lifetime-tied RAII guard (private fields, `!Send`/`!Sync`) that closes on drop — a `RegKey` cannot outlive its `Registry`, cannot cross readers, and `RawKey` cannot be duplicated, all enforced at compile time (proven by `trybuild` fixtures in `tests/compile_fail/`). This replaces `RegKeyHandle`, which was move-only but not lifetime-tied to its reader, making cross-reader misuse and use-after-reader-drop *runtime* errors instead of compile errors.
-  - `RegistryExt` (blanket convenience layer): `key(path)`/`value(path, name)`/`keys_at(path)`/`values_at(path)` take a single hive-prefixed path string (`"HKLM\Software\..."`, accepting both short and long hive forms, case-insensitively) instead of a separate `(hive, key_path)` pair; `for_each_user_hive()` expands `*` over `HKEY_USERS` SIDs.
-  - `PredefinedHive` replaces `RegHiveKey`; the old `Hkey(isize)` raw-seed-handle variant has no equivalent — seeding a backend from an externally-supplied raw handle is now a backend-constructor concern, not part of this enum.
-  - `windows::system_root()`, `windows::users()`, `windows::build()` (`src/traits/registry/windows.rs`): free functions replacing the old `RegistryReader::get_system_root()`/`list_users()`/`windows_build()` default trait methods — Windows analysis semantics derived from registry operations, not registry primitives. `windows::users()` returns a richer `UserProfile { sid, profile_path, name }` correlating `ProfileList` against `HKEY_USERS`; `windows::build()` returns a richer `WindowsVersion { build, major, minor, display_version, product_name }` instead of a bare `u32`.
-  - `RegValue` expanded from 6 to 13 variants (now `#[non_exhaustive]`): added `DWordBigEndian`, `Link`, `ResourceList`, `FullResourceDescriptor`, `ResourceRequirementsList`, `Unknown { ty, data }` (preserves unrecognized/corrupt values as evidence instead of discarding them). `RegValue::raw_bytes()` gives the on-disk byte representation uniformly across every variant.
-  - `RecoverDeleted` capability trait (`deleted_keys()`/`deleted_values()`) and `KeyEntry.allocated: bool` — plumbing for future hive-slack recovery; no backend implements it yet.
-  - Every in-repo consumer (`TriageSources`, `ParallelPipeline`, the `capabilities` authorization layer, the `bridge` providers, testing factories) now holds `Arc<dyn FileSystem>`/`Arc<dyn Registry>` instead of `Box<dyn VirtualFileSystem>`/a `Mutex`-wrapped registry reader — construction is `Arc::new(...)`, not `Box::new(...)`, and sharing a source across parallel workers is a plain `Arc::clone()`.
-  - Removed entirely (not deprecated): `VirtualFileSystem`, `VDirEntry`, `RegistryReader`, `RegHiveKey`, `RegKeyHandle`, `RegistryVisit`, `RegistryOpenOptions`, `RegistryAccess`, `Wow64View`, `FromRegistryValue`, `RegistryKeyInfo`, the `HKLM`/`HKU`/`HKCU`/`HKCR`/`HKC` constants, and `TestingRegistry`'s `mount_file()`/`mount_fs()` stubs.
-- **Breaking**: `RegistryError::{KeyNotFound, ValueNotFound}.key` is now `PredefinedHive` instead of `RegHiveKey`.
-- **Breaking**: `ForensicError` and its 7 category enums (`BufferError`, `FormatError`, `CompressionError`, `DataAccessError`, `RegistryError`, `CastError`, `TimestampError`) are now `#[non_exhaustive]`.
 - `ForensicError::with_path()`/`with_offset()`/`path()`/`offset()`: attach and read back an `FPathBuf` and/or byte offset on any error via an additive `Contextualized` wrapping variant, without restructuring existing constructors.
 - `ParallelPipeline::run_with_cancellation()`: cooperative cancellation for built-in parallel tasks using `CancellationToken`.
 - `ArtifactParserFactory` (`src/traits/forensic.rs`), replacing `ArtifactParser`: a stateless, `&self` parser factory shared behind one `Arc` across the serial pipeline, every parallel worker, and every `AnalysisModule` that needs it. `open()` returns a `ParserRun`, either `Pull(ArtifactStream)` (an owned iterator, the common case — no lifetime tied to `self` or to `TriageSources`) or `Push(PushDriver)` (a closure that drives its own loop and pushes into a `ParserOutput`), the sanctioned way to express a parser backed by a reader that returns borrowed cursors (a registry key, a database row cursor, an event-log iterator) without a self-referential struct or an `Option<Reader>` field.
@@ -320,7 +371,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ProgramExecution` enriched with `arguments`, `working_directory`, `run_count` fields.
 - `FileSystemActivity::Rename`, `FileSystemActivity::Read`, `FileSystemActivity::Write` variants.
 - `ForensicActivity::extras`: Extensible `BTreeMap<Text, Text>` for additional context.
-- **Breaking**: `ForensicActivity::origin`: the `Artifact` the activity was detected in (from the 0.13 `artifacts` branch). Struct literals must set it.
 - `ForensicData::anomalies()`/`confidence(&ProvenanceStore)`: a record now carries the `Anomalies` folded in by `set_parsed`, instead of the caller having to thread them through separately.
 - `Anomalies::merge()`: folds another instance's flags/details into this one.
 - `CapabilityValue` conversions for `Confidence`, `Anomalies`, and `Finding` (`src/capabilities/value.rs`): pipeline findings and evidentiary confidence/anomaly data can now flow into MCP tool/resource output without every server author hand-rolling the mapping.
@@ -339,8 +389,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AnomalyFlags::names()`: the set flags as stable, machine-readable names, for reporting boundaries that must say *which* anomalies fired without pattern-matching every constant.
 - `Locus::PageOffset { page, offset }` (`src/provenance/model.rs`): a byte-slot carved from a paged container's unallocated space, where no slot or tag governs the record. `Locus::Record`'s `slot` is mandatory because a live record always has one; page-slack carving found no such thing, and forced flattening it to `RawOffset` throws away the page a second examiner would want. Distinct from `RawOffset` too, which has no page at all.
 - `RecoveryReport` (`src/recovery/mod.rs`) and `ForensicRows::scan_report()` (defaulted to `None`): scan-level diagnostics — units walked, candidates found/admitted/rejected/unreadable — that a `RecoverRows` cursor can report alongside its rows. Two independent crates (an ESE table-row carver, a registry hive-cell carver) were already computing these counts by hand with nowhere to put them; a caller could learn a recovered row's own trustworthiness but never how hard the scan behind it looked, which is itself case-relevant.
+
 ### Changed
 
+- **Breaking**: `ForensicTimestamp` is now the canonical 16-byte, 16-byte-aligned timestamp with nanosecond precision, validated parts, optional UTC-offset metadata, provenance flags, and portable endian-specific byte encodings. `Timestamp128` aliases it. Framework timestamp carriers, including `Field::Date`, database values, VFS metadata, activities, timelines, event records, and registry metadata now retain this representation. `Filetime` remains an input-format adapter.
+- `VMetadata` timestamps migrated from `Option<usize>` (seconds) to `Option<ForensicTimestamp>` (microsecond precision).
+- **Breaking (RFC 0001 core trait redesign)**: `FileSystem`/`Registry` are rebuilt around a minimal, mechanical, `Send + Sync`, `&self`-based core trait per resource, an object-safe blanket "ext" trait for ergonomics, opt-in capability traits, and factory traits for construction. This replaces the `&mut self`-based `VirtualFileSystem`/`RegistryReader` traits entirely (not deprecated — removed) and is the headline breaking change of this release:
+  - `FPath`/`FPathBuf` (`src/core/path.rs`): a `/`-normalized, drive-aware, case-preserving evidence-path type distinct from `std::path::Path` (which carries host, not evidence, semantics). Case-insensitive comparison goes through `path_eq(a, b, CaseSensitivity)`, driven by the filesystem being analyzed, never by the path text itself.
+  - `FileSystem` (core, `&self`, `Send + Sync`): `open()`, `metadata()`, `read_dir()` (returns a lazy `Box<dyn Iterator<Item = ForensicResult<DirEntry>>>`), `source() -> SourceKind` (`Live`/`Image`/`Triage`/`Memory` — replaces the old bare `is_live(): bool`, which couldn't distinguish "absent from the evidence" from "never collected"), `case_sensitivity() -> CaseSensitivity`. `Arc<dyn FileSystem>` can now be shared across worker threads, which is what makes genuinely parallel image scanning possible — the old `&mut self` design could not do this.
+  - `FileSystemExt` (blanket-impl'd convenience layer): `read_all()`, `exists()`, `walk()` (a real lazy, `&self`-based streaming DFS with loop/hardlink detection via `FileId`, replacing `walk_dir`/`walk_dir_strict`/`walk_dir_best_effort`), `glob()`/`glob_iter()` (metachar-prefix-scoped, never enumerates a whole drive for a pattern like `C:/Users/*/NTUSER.DAT`).
+  - `DirEntry`, `VMetadata` (now carrying `MacbTimes`, `FileAttributes`, optional `FileId`, `allocated_size`), `AlternateStreams` and `Unallocated` capability traits (opt-in via `FileSystem::as_streams()`/`as_unallocated()`), `MountTable`/`OverlayFs` (longest-prefix and first-match layered filesystem composition). (An early `FileSystemFactory` trait for sniffing and mounting nested filesystems was introduced here and superseded before release by the unified `FormatFactory` — see below.)
+  - `Registry` (core, `&self`, `Send + Sync`): `root(PredefinedHive)`, `open_raw`/`close_raw`/`read_raw`/`values_raw`/`keys_raw`/`info_raw`, all keyed by an opaque, non-`Clone` `RawKey`. `RegKey<'r>` is a lifetime-tied RAII guard (private fields, `!Send`/`!Sync`) that closes on drop — a `RegKey` cannot outlive its `Registry`, cannot cross readers, and `RawKey` cannot be duplicated, all enforced at compile time (proven by `trybuild` fixtures in `tests/compile_fail/`). This replaces `RegKeyHandle`, which was move-only but not lifetime-tied to its reader, making cross-reader misuse and use-after-reader-drop *runtime* errors instead of compile errors.
+  - `RegistryExt` (blanket convenience layer): `key(path)`/`value(path, name)`/`keys_at(path)`/`values_at(path)` take a single hive-prefixed path string (`"HKLM\Software\..."`, accepting both short and long hive forms, case-insensitively) instead of a separate `(hive, key_path)` pair; `for_each_user_hive()` expands `*` over `HKEY_USERS` SIDs.
+  - `PredefinedHive` replaces `RegHiveKey`; the old `Hkey(isize)` raw-seed-handle variant has no equivalent — seeding a backend from an externally-supplied raw handle is now a backend-constructor concern, not part of this enum.
+  - `windows::system_root()`, `windows::users()`, `windows::build()` (`src/traits/registry/windows.rs`): free functions replacing the old `RegistryReader::get_system_root()`/`list_users()`/`windows_build()` default trait methods — Windows analysis semantics derived from registry operations, not registry primitives. `windows::users()` returns a richer `UserProfile { sid, profile_path, name }` correlating `ProfileList` against `HKEY_USERS`; `windows::build()` returns a richer `WindowsVersion { build, major, minor, display_version, product_name }` instead of a bare `u32`.
+  - `RegValue` expanded from 6 to 13 variants (now `#[non_exhaustive]`): added `DWordBigEndian`, `Link`, `ResourceList`, `FullResourceDescriptor`, `ResourceRequirementsList`, `Unknown { ty, data }` (preserves unrecognized/corrupt values as evidence instead of discarding them). `RegValue::raw_bytes()` gives the on-disk byte representation uniformly across every variant.
+  - `RecoverDeleted` capability trait (`deleted_keys()`/`deleted_values()`) and `KeyEntry.allocated: bool` — plumbing for future hive-slack recovery; no backend implements it yet.
+  - Every in-repo consumer (`TriageSources`, `ParallelPipeline`, the `capabilities` authorization layer, the `bridge` providers, testing factories) now holds `Arc<dyn FileSystem>`/`Arc<dyn Registry>` instead of `Box<dyn VirtualFileSystem>`/a `Mutex`-wrapped registry reader — construction is `Arc::new(...)`, not `Box::new(...)`, and sharing a source across parallel workers is a plain `Arc::clone()`.
+  - Removed entirely (not deprecated): `VirtualFileSystem`, `VDirEntry`, `RegistryReader`, `RegHiveKey`, `RegKeyHandle`, `RegistryVisit`, `RegistryOpenOptions`, `RegistryAccess`, `Wow64View`, `FromRegistryValue`, `RegistryKeyInfo`, the `HKLM`/`HKU`/`HKCU`/`HKCR`/`HKC` constants, and `TestingRegistry`'s `mount_file()`/`mount_fs()` stubs.
+- **Breaking**: `RegistryError::{KeyNotFound, ValueNotFound}.key` is now `PredefinedHive` instead of `RegHiveKey`.
+- **Breaking**: `ForensicError` and its 7 category enums (`BufferError`, `FormatError`, `CompressionError`, `DataAccessError`, `RegistryError`, `CastError`, `TimestampError`) are now `#[non_exhaustive]`.
+- **Breaking**: `ForensicActivity::origin`: the `Artifact` the activity was detected in (from the 0.13 `artifacts` branch). Struct literals must set it.
+- `TestingRegistry` matches key and value names case-insensitively, as Windows does, and treats a
+  hive's long and short names as one tree (`HKEY_USERS\...` and `HKU\...`). Re-adding a key or
+  value in another case reuses it; listings keep the first spelling. The registry conformance
+  battery now asserts both.
 - `RegistryExt::for_each_user_hive` takes an `on_error: &mut dyn FnMut(&str, ForensicError)`
   callback and visits SIDs in sorted order. A user whose key can't be opened, or whose callback
   fails, goes to `on_error` and the loop continues; it used to stop at the first such user and
@@ -355,7 +428,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot seek is still spilled.
 
 - **Breaking**: `TriageSources` no longer stores one pre-opened `EventLogReader` or `ForensicDb`. Parsers discover event-log and database files through the VFS and open each one with an injected reader factory. This keeps evidence acquisition separate from artifact decoding.
-- **Breaking**: The crate now uses Rust 2024 edition and requires Rust 1.85 or newer.
+- **Breaking**: The crate now uses Rust 2024 edition and requires Rust 1.88 or newer (it relies on trait-object upcasting, stable since 1.86, and 1.88 allows `if let ... && let ...` chains).
 - **Breaking**: `ArtifactParser` (the `&mut self`, `fn parse<'a>(&'a mut self, sources: &'a mut TriageSources) -> ForensicResult<Box<dyn Iterator<...> + 'a>>` trait) is removed entirely, not deprecated — replaced by `ArtifactParserFactory` (see Added, above). The old signature tied a parser's own lifetime to `TriageSources`' lifetime, forcing any parser that discovers and opens its own reader (rather than borrowing one already open in `TriageSources`) into a self-referential `Option<Reader>` field plus `&mut self` self-mutation to fake lazy initialization. `RegistryParser` (zero implementors, zero consumers) is removed with it. Migration: fold `name()`/`description()`/`version()`/`supported_artifacts()` into one `ParserDescriptor`; move `&mut self`-held construction state into a local inside `open()`; a parser that returned `Box::new(records.into_iter())` returns `ParserRun::pull(records.into_iter())` unchanged. `TriagePipelineBuilder::parser()`/`StandardParallelTaskBuilder::parser()`/`AnalysisModuleBuilder::parser()`/`ParallelPipelineBuilder::parser()` now all take `Arc<dyn ArtifactParserFactory>` instead of `Box<dyn ArtifactParser>` — the same instance is now shared, not reconstructed, across every worker/module that uses it.
 - **Breaking**: `ParallelPipelineBuilder::parser_factory()`/`parser_factory_with_artifacts()` and the `ParserFactory` type alias are removed — auto-matching now compares each registered parser's `ParserDescriptor::artifacts` directly (no construction needed to read metadata), via the new `ParallelPipelineBuilder::parser(Arc<dyn ArtifactParserFactory>)`.
 - **Breaking**: `TriagePipeline::run()`/`TriagePipelineBuilder::parser()` — `run()` now takes `&TriageSources` instead of `&mut TriageSources` (existing `.run(&mut sources)` call sites still compile; `TriageSources` never had a `&mut self` method, so the old signature was a false constraint).
@@ -383,17 +456,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `utils::win::decompress::{lz77, xpress_huff}` panicked, looped forever or grew without bound on
-  damaged input (ported from the MIT-licensed ys-prefetch-parser fork of frnsc-prefetch,
-  Yamato Security, `7dd4b36`):
-  - Xpress-Huffman ignored the 32-bit match length that a 16-bit length of 0 announces
-    ([MS-XCA] 2.2.4), so such a match was decoded as 3 bytes.
-  - Xpress-Huffman matches weren't capped by the output size.
-  - An invalid code-length table indexed past the tree nodes.
-  - A stream too short for its table returned "no progress" and looped forever.
-  - Both decoders indexed past their input, and a back-reference could reach before this call's
-    output.
-  They are now errors, not panics, and a match never writes past the output size.
+- `xpress_huff` ignored the 32-bit match length that a 16-bit length of 0 announces ([MS-XCA]
+  2.2.4), so such a match was decoded as 3 bytes, and a match was cut to the output size only
+  after it had been written out. It now reads the 32-bit length, rejects a length under 15, and
+  stops a match at the output size. Found by comparing with the MIT-licensed ys-prefetch-parser
+  fork of frnsc-prefetch (Yamato Security, `7dd4b36`).
 
 - `windows::users` expands a leading `%SystemDrive%` (and `%windir%`) in `ProfileImagePath`, as
   Vista and later write it; profile paths used to keep the literal variable.
@@ -407,6 +474,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It also let back-references reach into earlier chunks and decoded a `0x0000` header (NTFS
   compression-unit padding) as data. Every read is now bounds-checked, back-references stay in
   the current chunk, and a zero header ends the stream.
+- `lz77::decompress` (plain Xpress, `COMPRESSION_FORMAT_XPRESS`) panicked on hostile input: it
+  indexed past the input on a cut literal, flags word, match or length, underflowed on a
+  back-reference before the start of the output, and decoded padding after the data until it
+  ran off the end. Every read is now bounds-checked, back-references reach only the output this
+  call produced, and the new `lz77::decompress_bounded` stops at an output bound (a
+  memory-compression page is 4096 bytes followed by padding).
+- `xpress_huff::decompress` panicked on an input of 256 to 259 bytes (a Huffman table without
+  the bit stream's header), on an over-subscribed Huffman table (more tree nodes than the table
+  allows), on a back-reference before the start of the output, and when a match overshot the
+  output size. These are errors now; symbol decoding is bounded by the 15-bit code length, and
+  a non-empty `out_buf` is appended to as documented.
+- Fuzz target `decompress` (plain LZ77, Xpress Huffman, LZNT1).
 
 - `ContainerFs::read_dir` on a container nested inside a mounted container (`disk.001/media`)
   returned the bare file instead of listing its contents: only a container on the base

@@ -223,15 +223,15 @@ impl EventLogQuery {
         {
             return false;
         }
-        if let Some(from) = self.time_from {
-            if record.timestamp < from {
-                return false;
-            }
+        if let Some(from) = self.time_from
+            && record.timestamp < from
+        {
+            return false;
         }
-        if let Some(to) = self.time_to {
-            if record.timestamp > to {
-                return false;
-            }
+        if let Some(to) = self.time_to
+            && record.timestamp > to
+        {
+            return false;
         }
         if !self.providers.is_empty()
             && !record

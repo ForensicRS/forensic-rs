@@ -223,18 +223,18 @@ fn split_virtual_path_where(
         let end = path[start..]
             .find(['/', '\\'])
             .map_or(path.len(), |offset| start + offset);
-        if let Some(name) = is_virtual_segment(&path[start..end]) {
-            if accept(name) {
-                // Separators are ASCII, so `start - 1` and `end + 1` are char
-                // boundaries whenever they are in range.
-                let parent = if start == 0 { "" } else { &path[..start - 1] };
-                let tail = if end < path.len() {
-                    &path[end + 1..]
-                } else {
-                    ""
-                };
-                return Some((parent, name, tail));
-            }
+        if let Some(name) = is_virtual_segment(&path[start..end])
+            && accept(name)
+        {
+            // Separators are ASCII, so `start - 1` and `end + 1` are char
+            // boundaries whenever they are in range.
+            let parent = if start == 0 { "" } else { &path[..start - 1] };
+            let tail = if end < path.len() {
+                &path[end + 1..]
+            } else {
+                ""
+            };
+            return Some((parent, name, tail));
         }
         if end >= path.len() {
             return None;
