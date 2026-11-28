@@ -935,4 +935,6 @@ These changes affect downstream code:
 14. **`RegistryError::{KeyNotFound, ValueNotFound}.key` is `Option<PredefinedHive>`**; the constructors take `impl Into<Option<PredefinedHive>>`.
 15. **Every component has a version**: `Analyzer`, `Enricher`, `TriageSink` and `FormatFactory` need `fn version(&self) -> &str { env!("CARGO_PKG_VERSION") }`; `ToolDescriptor` needs `version`; a custom `ParallelPipelineTask` needs `components()`. `TriagePipeline::components()`/`MountResolver::components()` list them for a run manifest (`component.rs`, ADR-0004).
 16. **`StdVirtualFS::read_dir` is sorted by path**: a caller that relied on host order gets a stable one; every `FileSystem::read_dir` should return a stable, evidence-only order (ADR-0005).
+17. **Provenance mints are interned**: `SourceHandle::mint` returns the same id for the same (source, acquisition, recovery). Don't use a `ProvenanceId` to tell records apart; `record_count()` counts distinct provenance (ADR-0008).
+18. **Run errors are an `ErrorLog`**: `result.errors` keeps the first `MAX_KEPT_ERRORS` plus counts by kind (`total()`, `by_kind()`, `iter()` over the kept ones); every error is still a `Finding`. A custom `ParallelPipelineTask` matching `PipelineEvent` needs a wildcard arm.
 

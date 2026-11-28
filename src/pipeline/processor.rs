@@ -9,6 +9,7 @@
 
 use std::sync::mpsc::SyncSender;
 
+use super::errors::ErrorLog;
 use crate::{
     artifact::Artifact,
     core::cancel::CancellationToken,
@@ -111,7 +112,7 @@ impl RecordDestination for ChannelDestination {
 fn route_finding<D: RecordDestination>(
     dest: &mut D,
     findings: &mut u64,
-    errors: &mut Vec<ForensicError>,
+    errors: &mut ErrorLog,
     stopped: &mut bool,
     finding: Finding,
 ) {
@@ -126,7 +127,7 @@ fn route_finding<D: RecordDestination>(
 fn route_data<D: RecordDestination>(
     dest: &mut D,
     items: &mut u64,
-    errors: &mut Vec<ForensicError>,
+    errors: &mut ErrorLog,
     stopped: &mut bool,
     data: ForensicData,
 ) {
@@ -142,7 +143,7 @@ fn route_data<D: RecordDestination>(
 pub(crate) struct ProcessorOutcome {
     pub items: u64,
     pub findings: u64,
-    pub errors: Vec<ForensicError>,
+    pub errors: ErrorLog,
     /// Set when `ErrorAction::Halt` fired on a stage that respects it. The
     /// caller decides what "halt" means for its pipeline (serial: abort the
     /// whole run immediately; parallel: stop this task, still finalize).
@@ -181,7 +182,7 @@ where
     parser_id: &'p str,
     items: u64,
     findings: u64,
-    errors: Vec<ForensicError>,
+    errors: ErrorLog,
     stopped: bool,
     halt_error: Option<ForensicError>,
 }
@@ -218,7 +219,7 @@ where
             parser_id,
             items: 0,
             findings: 0,
-            errors: Vec::new(),
+            errors: ErrorLog::new(),
             stopped: false,
             halt_error: None,
         }

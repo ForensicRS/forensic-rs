@@ -59,6 +59,7 @@ use std::thread;
 
 use compact_str::CompactString;
 
+use super::errors::ErrorLog;
 use crate::{
     component::ComponentRef,
     core::cancel::CancellationToken,
@@ -81,6 +82,7 @@ use super::{
 // ============================================================
 
 /// A message streamed from a worker thread to the main thread.
+#[non_exhaustive]
 pub enum PipelineEvent {
     /// A processed `ForensicData` record ready for sinks.
     Data(ForensicData),
@@ -88,12 +90,37 @@ pub enum PipelineEvent {
     Finding(Finding),
     /// A non-fatal error that occurred during task execution.
     TaskError { task: String, error: ForensicError },
+    /// Errors a task counted but did not send in full (beyond
+    /// [`MAX_KEPT_ERRORS`](super::errors::MAX_KEPT_ERRORS)), by kind. Every one was
+    /// already emitted as a `Finding`.
+    TaskErrorsDropped {
+        task: String,
+        by_kind: BTreeMap<crate::err::ErrorKind, u64>,
+    },
     /// Signals that a task finished, carrying its local statistics.
     TaskDone {
         task: String,
         items_processed: u64,
         findings_count: u64,
     },
+}
+
+/// Sends a task's kept errors in full and the rest as counts, so a worker never streams (or
+/// the main thread keeps) one message per failed record.
+fn send_errors(tx: &SyncSender<PipelineEvent>, task: &str, errors: ErrorLog) {
+    let dropped = errors.dropped_by_kind();
+    for error in errors.into_kept() {
+        let _ = tx.send(PipelineEvent::TaskError {
+            task: task.to_string(),
+            error,
+        });
+    }
+    if !dropped.is_empty() {
+        let _ = tx.send(PipelineEvent::TaskErrorsDropped {
+            task: task.to_string(),
+            by_kind: dropped,
+        });
+    }
 }
 
 // ============================================================
@@ -165,8 +192,10 @@ pub struct ParallelPipelineResult {
     pub items_processed: u64,
     /// Total `Finding`s that reached the sinks.
     pub findings_count: u64,
-    /// Non-fatal errors, as `(task_name, error)` pairs.
-    pub errors: Vec<(String, ForensicError)>,
+    /// Non-fatal errors, as `(task_name, error)` pairs: the first
+    /// [`MAX_KEPT_ERRORS`](super::errors::MAX_KEPT_ERRORS) in full, all of them counted
+    /// by kind.
+    pub errors: ErrorLog<(String, ForensicError)>,
     /// Names of all tasks that ran (in completion order).
     pub tasks_run: Vec<String>,
     /// Per-task breakdown of items and findings.
@@ -318,12 +347,7 @@ impl ParallelPipelineTask for StandardParallelTask {
         proc.flush_tally();
         let outcome = proc.finish();
 
-        for error in outcome.errors {
-            let _ = tx.send(PipelineEvent::TaskError {
-                task: task_name.clone(),
-                error,
-            });
-        }
+        send_errors(&tx, &task_name, outcome.errors);
 
         let _ = tx.send(PipelineEvent::TaskDone {
             task: task_name,
@@ -543,7 +567,7 @@ impl ParallelPipelineTask for AnalysisModule {
 
         let mut total_items: u64 = 0;
         let mut total_findings: u64 = 0;
-        let mut all_errors: Vec<ForensicError> = Vec::new();
+        let mut all_errors = ErrorLog::new();
         // Shared across every parser in this module — flushed once, after
         // all parsers, into aggregate cross-parser findings.
         let mut tally = AnomalyTally::new();
@@ -608,7 +632,7 @@ impl ParallelPipelineTask for AnalysisModule {
             let outcome = proc.finish();
             total_items += outcome.items;
             total_findings += outcome.findings;
-            all_errors.extend(outcome.errors);
+            all_errors.absorb(outcome.errors);
             if stop {
                 break 'parsers;
             }
@@ -634,14 +658,8 @@ impl ParallelPipelineTask for AnalysisModule {
         final_proc.flush_tally();
         let final_outcome = final_proc.finish();
         total_findings += final_outcome.findings;
-        all_errors.extend(final_outcome.errors);
-
-        for error in all_errors {
-            let _ = tx.send(PipelineEvent::TaskError {
-                task: task_name.clone(),
-                error,
-            });
-        }
+        all_errors.absorb(final_outcome.errors);
+        send_errors(&tx, &task_name, all_errors);
 
         let _ = tx.send(PipelineEvent::TaskDone {
             task: task_name,
@@ -926,6 +944,11 @@ impl ParallelPipeline {
                 }
                 PipelineEvent::TaskError { task, error } => {
                     result.errors.push((task, error));
+                }
+                PipelineEvent::TaskErrorsDropped { by_kind, .. } => {
+                    for (kind, n) in by_kind {
+                        result.errors.record_dropped(kind, n);
+                    }
                 }
                 PipelineEvent::TaskDone {
                     task,

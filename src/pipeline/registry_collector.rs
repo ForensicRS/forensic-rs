@@ -23,9 +23,10 @@ use crate::err::{ForensicError, ForensicResult};
 use crate::field::{Field, Text};
 use crate::host_profile::HostProfile;
 use crate::pipeline::context::ParseContext;
-use crate::provenance::{Acquisition, Recovery, SourceHandle, SourceKey};
+use crate::provenance::{Acquisition, Recovery, SourceKey};
 use crate::traits::forensic::{
-    ArtifactParserFactory, FieldSpec, FieldType, ParserDescriptor, ParserRun,
+    ArtifactParserFactory, FieldSpec, FieldType, OutputFlow, ParserDescriptor, ParserOutput,
+    ParserRun,
 };
 use crate::traits::registry::{KeyPath, RegValue, Registry, RegistryExt};
 
@@ -132,104 +133,126 @@ impl ArtifactParserFactory for RegistryCollector {
 
         let host = ctx.host().to_string();
         let acquisition = ctx.acquisition();
+        let store = ctx.provenance_store().clone();
+        let cancellation = ctx.cancellation().clone();
         let live = (acquisition == Acquisition::LiveApi).then(|| {
-            ctx.register_source(SourceKey::Live {
+            store.register_source(SourceKey::Live {
                 host: host.clone(),
                 api: "Registry".into(),
             })
         });
-        // One source per key, registered when the key opens: the key path, behind the source of
-        // its hive when the reader names one (the same key in two hives is two sources).
-        let mut sources: BTreeMap<String, SourceHandle> = BTreeMap::new();
-
-        let mut out: Vec<ForensicResult<ForensicData>> = std::mem::take(&mut head);
-        for ((path, read), target) in targets {
-            let key = path.to_string();
-            // A read error names the key: the registry error types carry no path of their own
-            // for anything but a missing key or value, and those are no match, not errors.
-            let at = |e: ForensicError| ForensicError::other(PARSER_ID, format!("{key}: {e}"));
-            let opened = match registry.open_key_path(&path) {
-                Ok(opened) => opened,
-                Err(e) if e.is_registry_not_found() => continue,
-                Err(e) => {
-                    out.push(Err(at(e)));
-                    continue;
+        // Records are emitted key by key as they are read, never collected first (ADR-0008):
+        // only the plan (capped per definition) is held.
+        Ok(ParserRun::push(move |output: &mut dyn ParserOutput| {
+            for record in std::mem::take(&mut head) {
+                if output.emit(record) == OutputFlow::Stop {
+                    return Ok(());
                 }
-            };
-            let source = sources
-                .entry(key.clone())
-                .or_insert_with(|| match &live {
+            }
+            for ((path, read), target) in targets {
+                if cancellation.is_cancelled() {
+                    return Ok(());
+                }
+                let key = path.to_string();
+                // A read error names the key: the registry error types carry no path of their
+                // own for anything but a missing key or value, and those are no match, not
+                // errors.
+                let at = |e: ForensicError| ForensicError::other(PARSER_ID, format!("{key}: {e}"));
+                let opened = match registry.open_key_path(&path) {
+                    Ok(opened) => opened,
+                    Err(e) if e.is_registry_not_found() => continue,
+                    Err(e) => {
+                        if output.emit(Err(at(e))) == OutputFlow::Stop {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                };
+                // One source per key: the key path, behind the source of its hive when the
+                // reader names one (the same key in two hives is two sources). The store
+                // interns it, so registering per key keeps one entry.
+                let source = match &live {
                     Some(live) => live.clone(),
-                    None => ctx.register_source(match opened.hive_source() {
+                    None => store.register_source(match opened.hive_source() {
                         Some(hive) => SourceKey::Chain(vec![hive, SourceKey::Path(key.clone())]),
                         None => SourceKey::Path(key.clone()),
                     }),
-                })
-                .clone();
-            let record = |value: Option<(&str, &RegValue)>| {
-                let mut data = ForensicData::new(
-                    &host,
-                    Artifact::from(crate::artifact::WindowsArtifacts::Registry(
-                        RegistryArtifacts::CatalogValues,
-                    )),
-                    source.mint(acquisition, Recovery::Allocated),
-                );
-                data.set(ARTIFACT_DEFINITION, target.definition.to_string());
-                let (hive, sub) = key.split_once('\\').unwrap_or((key.as_str(), ""));
-                data.set(REGISTRY_HIVE, hive_abbreviation(hive));
-                data.set(REGISTRY_KEY, sub.to_string());
-                if let Some(sid) = &target.sid {
-                    data.set(USER_ID, sid.clone());
-                }
-                if let Some((name, value)) = value {
-                    data.set(REGISTRY_PATH, format!("{key}\\{name}"));
-                    data.set(REGISTRY_VALUE, name.to_string());
-                    set_data(&mut data, value);
-                } else {
-                    data.set(REGISTRY_PATH, key.clone());
-                }
-                data
-            };
-            let last_write = match opened.info() {
-                Ok(info) => info.last_write_time,
-                Err(e) => {
-                    out.push(Err(at(e)));
-                    None
-                }
-            };
-            let stamp = |mut data: ForensicData| {
-                if let Some(ts) = last_write {
-                    data.set(REGISTRY_KEY_LAST_WRITE, ts);
-                }
-                Ok(data)
-            };
-            match read {
-                Read::Value(name) => match opened.value(&name) {
-                    Ok(value) => out.push(stamp(record(Some((&name, &value))))),
-                    Err(e) if e.is_registry_not_found() => {}
-                    Err(e) => out.push(Err(at(e))),
-                },
-                // Lazily, so one unreadable value is one `Err` record and the key's other
-                // values still arrive (`values()` can only fail the whole listing).
-                Read::Key | Read::ValuesOf => match opened.values_iter() {
-                    Ok(values) => {
-                        let mut listed = 0usize;
-                        for value in values {
-                            listed += 1;
-                            out.push(match value {
-                                Ok((name, value)) => stamp(record(Some((&name, &value)))),
-                                Err(e) => Err(at(e)),
-                            });
-                        }
-                        if listed == 0 && read == Read::Key {
-                            out.push(stamp(record(None)));
-                        }
+                };
+                let record = |value: Option<(&str, &RegValue)>| {
+                    let mut data = ForensicData::new(
+                        &host,
+                        Artifact::from(crate::artifact::WindowsArtifacts::Registry(
+                            RegistryArtifacts::CatalogValues,
+                        )),
+                        source.mint(acquisition, Recovery::Allocated),
+                    );
+                    data.set(ARTIFACT_DEFINITION, target.definition.to_string());
+                    let (hive, sub) = key.split_once('\\').unwrap_or((key.as_str(), ""));
+                    data.set(REGISTRY_HIVE, hive_abbreviation(hive));
+                    data.set(REGISTRY_KEY, sub.to_string());
+                    if let Some(sid) = &target.sid {
+                        data.set(USER_ID, sid.clone());
                     }
-                    Err(e) => out.push(Err(at(e))),
-                },
+                    if let Some((name, value)) = value {
+                        data.set(REGISTRY_PATH, format!("{key}\\{name}"));
+                        data.set(REGISTRY_VALUE, name.to_string());
+                        set_data(&mut data, value);
+                    } else {
+                        data.set(REGISTRY_PATH, key.clone());
+                    }
+                    data
+                };
+                let last_write = match opened.info() {
+                    Ok(info) => info.last_write_time,
+                    Err(e) => {
+                        if output.emit(Err(at(e))) == OutputFlow::Stop {
+                            return Ok(());
+                        }
+                        None
+                    }
+                };
+                let stamp = |mut data: ForensicData| {
+                    if let Some(ts) = last_write {
+                        data.set(REGISTRY_KEY_LAST_WRITE, ts);
+                    }
+                    Ok(data)
+                };
+                let flow = match read {
+                    Read::Value(name) => match opened.value(&name) {
+                        Ok(value) => output.emit(stamp(record(Some((&name, &value))))),
+                        Err(e) if e.is_registry_not_found() => OutputFlow::Continue,
+                        Err(e) => output.emit(Err(at(e))),
+                    },
+                    // Lazily, so one unreadable value is one `Err` record and the key's other
+                    // values still arrive (`values()` can only fail the whole listing).
+                    Read::Key | Read::ValuesOf => match opened.values_iter() {
+                        Ok(values) => {
+                            let mut listed = 0usize;
+                            let mut flow = OutputFlow::Continue;
+                            for value in values {
+                                listed += 1;
+                                flow = output.emit(match value {
+                                    Ok((name, value)) => stamp(record(Some((&name, &value)))),
+                                    Err(e) => Err(at(e)),
+                                });
+                                if flow == OutputFlow::Stop {
+                                    break;
+                                }
+                            }
+                            if flow == OutputFlow::Continue && listed == 0 && read == Read::Key {
+                                flow = output.emit(stamp(record(None)));
+                            }
+                            flow
+                        }
+                        Err(e) => output.emit(Err(at(e))),
+                    },
+                };
+                if flow == OutputFlow::Stop {
+                    return Ok(());
+                }
             }
-        }
-        Ok(ParserRun::pull(out.into_iter()))
+            Ok(())
+        }))
     }
 }
 

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `pipeline::errors::{ErrorLog, MAX_KEPT_ERRORS}`: a run's non-fatal errors as the first 100 in
+  full plus counts by `ErrorKind`; `PipelineEvent::TaskErrorsDropped` carries a worker's counts.
+- `ProvenanceStore::write_side_table`: streams `provenance.json` element by element, the same
+  bytes as serializing `to_side_table`, without building it.
+- `examples/memory_profile`: peak resident memory of the walk, glob and pipeline stages at
+  growing sizes (ADR-0008).
 - ADR-0008 (bounded memory): resident memory must not scale with the evidence; AGENTS.md
   "Memory Bounds" and the tool-review skill check for it.
 - `ValueSchema::Constrained` with `Constrained { description, default, allowed, minimum, maximum }`,
@@ -142,6 +148,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `SourceHandle::mint` is interned: records with the same source, acquisition and
+  recovery share one `ProvenanceId`, so the store grows per source, not per record (a 10M-record
+  run over 1k sources peaks at 2.4 MiB instead of about 1 GiB). `record_count()` counts distinct
+  provenance, not records. Source keys are stored once (a fingerprint index instead of a second
+  copy).
+- **Breaking:** `PipelineResult::errors` and `ParallelPipelineResult::errors` are an `ErrorLog`:
+  `len()`/`is_empty()` count every error, `iter()` walks the kept ones. `PipelineEvent` is
+  `#[non_exhaustive]`.
+- `ProvenanceJsonlSink` streams its side table; `RegistryCollector` emits records key by key
+  (`ParserRun::push`) instead of building all of them; `resolve(Requirement::File)` and
+  `CoverageReport::compute` stop at the first glob match (ADR-0008).
 - **Breaking:** `Analyzer`, `Enricher`, `TriageSink` and `FormatFactory` have a required
   `fn version(&self) -> &str`, `ParallelPipelineTask` a required `components()`, and
   `ToolDescriptor` a required `version` field. None has a default: a default would invent the

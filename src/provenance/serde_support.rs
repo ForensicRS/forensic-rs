@@ -102,6 +102,48 @@ impl ProvenanceStore {
         }
     }
 
+    /// Writes the same JSON as `serde_json::to_writer(w, &self.to_side_table(..))`, element by
+    /// element, without building the table in memory first (ADR-0008): a run's side table can
+    /// hold millions of sources, and [`to_side_table`](Self::to_side_table) copies all of them.
+    pub fn write_side_table<W: std::io::Write>(
+        &self,
+        mut w: W,
+        tool_version: &str,
+        model_version: u32,
+    ) -> serde_json::Result<()> {
+        use serde_json::Error;
+        let inner = self.lock();
+        let io = Error::io;
+        w.write_all(b"{\"tool_version\":").map_err(io)?;
+        serde_json::to_writer(&mut w, tool_version)?;
+        w.write_all(b",\"model_version\":").map_err(io)?;
+        serde_json::to_writer(&mut w, &model_version)?;
+        w.write_all(b",\"sources\":[").map_err(io)?;
+        for (i, source) in inner.sources.iter().enumerate() {
+            if i > 0 {
+                w.write_all(b",").map_err(io)?;
+            }
+            serde_json::to_writer(&mut w, source)?;
+        }
+        w.write_all(b"],\"records\":[").map_err(io)?;
+        for (i, record) in inner.records.iter().enumerate() {
+            if i > 0 {
+                w.write_all(b",").map_err(io)?;
+            }
+            serde_json::to_writer(
+                &mut w,
+                &ProvenanceRecordDto {
+                    source: record.source.raw(),
+                    acquisition: record.acquisition,
+                    recovery: record.recovery,
+                    derived_from: DerivedFromDto::from_model(&record.derived_from),
+                },
+            )?;
+        }
+        w.write_all(b"]}").map_err(io)?;
+        Ok(())
+    }
+
     /// Rebuilds a store from a previously exported side table.
     ///
     /// This does not validate that every `source`/`derived_from` reference in
@@ -128,6 +170,7 @@ impl ProvenanceStore {
                 derived_from: dto.derived_from.into_model(),
             })
             .collect();
+        inner.rebuild_indexes();
         drop(inner);
         store
     }
@@ -201,6 +244,35 @@ fn expand_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_side_table_matches_the_serialized_table_byte_for_byte() {
+        use super::super::model::MergeReason;
+        let store = ProvenanceStore::new();
+        let empty = serde_json::to_vec(&store.to_side_table("t", 1)).unwrap();
+        let mut streamed = Vec::new();
+        store.write_side_table(&mut streamed, "t", 1).unwrap();
+        assert_eq!(streamed, empty);
+
+        let a = store.register_source(SourceKey::Path("a \"quoted\"".into()));
+        let b = store.register_source(SourceKey::Chain(vec![
+            SourceKey::Path("img".into()),
+            SourceKey::Path("b".into()),
+        ]));
+        let pa = a.mint(Acquisition::ImageRead, Recovery::Allocated);
+        let pb = b.mint(Acquisition::VssSnapshot { id: 2 }, Recovery::Carved);
+        let derived = store.derive(pa, Recovery::LogReplayed);
+        store.merge(&[derived, pb], MergeReason::CrossSourceCorroboration);
+        let table = serde_json::to_vec(&store.to_side_table("tool 1.0", 3)).unwrap();
+        let mut streamed = Vec::new();
+        store
+            .write_side_table(&mut streamed, "tool 1.0", 3)
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(streamed).unwrap(),
+            String::from_utf8(table).unwrap()
+        );
+    }
     use crate::provenance::model::SourceKey;
 
     #[test]

@@ -2,6 +2,7 @@
 //! and [`SourceHandle`].
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::anomalies::Anomalies;
@@ -18,8 +19,76 @@ pub(super) struct ProvenanceStoreInner {
     // order, never in `HashMap` iteration order.
     pub(super) records: Vec<Provenance>,
     pub(super) sources: Vec<SourceKey>,
-    // Dedup lookup only — never walked for serialization.
-    source_index: HashMap<SourceKey, SourceId>,
+    // Dedup lookups only — never walked for serialization. Neither holds a
+    // second copy of a `SourceKey` (ADR-0008): `source_index` maps a key's
+    // fingerprint to the first source with it, confirmed against `sources`;
+    // the rare second key with the same fingerprint goes in
+    // `source_collisions`.
+    source_index: HashMap<u64, SourceId>,
+    source_collisions: HashMap<SourceKey, SourceId>,
+    // A plain mint of the same (source, acquisition, recovery) reuses one
+    // record: records grow per source, not per record minted.
+    mint_index: HashMap<(SourceId, Acquisition, Recovery), ProvenanceId>,
+}
+
+fn fingerprint(key: &SourceKey) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl ProvenanceStoreInner {
+    fn find_source(&self, key: &SourceKey) -> Option<SourceId> {
+        let id = *self.source_index.get(&fingerprint(key))?;
+        if self.sources.get(id.raw() as usize) == Some(key) {
+            return Some(id);
+        }
+        self.source_collisions.get(key).copied()
+    }
+
+    fn intern_source(&mut self, key: SourceKey) -> SourceId {
+        if let Some(id) = self.find_source(&key) {
+            return id;
+        }
+        let id = SourceId::from_raw(self.sources.len() as u32);
+        match self.source_index.entry(fingerprint(&key)) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(id);
+            }
+            std::collections::hash_map::Entry::Occupied(_) => {
+                self.source_collisions.insert(key.clone(), id);
+            }
+        }
+        self.sources.push(key);
+        id
+    }
+
+    /// Rebuilds the dedup lookups from the arenas, after they were loaded
+    /// wholesale (a deserialized side table).
+    #[cfg(feature = "serde")]
+    pub(super) fn rebuild_indexes(&mut self) {
+        self.source_index.clear();
+        self.source_collisions.clear();
+        self.mint_index.clear();
+        for (raw, key) in self.sources.iter().enumerate() {
+            let id = SourceId::from_raw(raw as u32);
+            match self.source_index.entry(fingerprint(key)) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(id);
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    self.source_collisions.entry(key.clone()).or_insert(id);
+                }
+            }
+        }
+        for (raw, record) in self.records.iter().enumerate() {
+            if matches!(record.derived_from, DerivedFrom::None) {
+                self.mint_index
+                    .entry((record.source, record.acquisition, record.recovery))
+                    .or_insert(ProvenanceId::from_raw(raw as u32));
+            }
+        }
+    }
 }
 
 /// The shared, interned store of every [`Provenance`](super::Provenance)
@@ -64,16 +133,7 @@ impl ProvenanceStore {
     /// number of records against exactly one source entry (see the
     /// `interns_one_million_records_from_a_single_source` test below).
     pub fn register_source(&self, key: SourceKey) -> SourceHandle {
-        let mut inner = self.lock();
-        let id = match inner.source_index.get(&key) {
-            Some(&id) => id,
-            None => {
-                let id = SourceId::from_raw(inner.sources.len() as u32);
-                inner.sources.push(key.clone());
-                inner.source_index.insert(key, id);
-                id
-            }
-        };
+        let id = self.lock().intern_source(key);
         SourceHandle {
             id,
             store: self.clone(),
@@ -201,18 +261,29 @@ pub struct SourceHandle {
 }
 
 impl SourceHandle {
-    /// Mints a new [`ProvenanceId`] against this handle's source. Call once
-    /// per record a parser produces.
+    /// The [`ProvenanceId`] for a record read from this handle's source with
+    /// `acquisition` and `recovery`. Call once per record a parser produces.
+    ///
+    /// Interned: every record with the same source, acquisition and recovery
+    /// shares one id, so the store grows per source, not per record
+    /// (ADR-0008). A record's provenance says where it came from and how it
+    /// was read, which those three fully determine; what tells two records
+    /// apart is their fields (and, for a timeline, their `Locus`).
     pub fn mint(&self, acquisition: Acquisition, recovery: Recovery) -> ProvenanceId {
         let mut inner = self.store.lock();
-        let raw = inner.records.len() as u32;
+        let key = (self.id, acquisition, recovery);
+        if let Some(&id) = inner.mint_index.get(&key) {
+            return id;
+        }
+        let id = ProvenanceId::from_raw(inner.records.len() as u32);
         inner.records.push(Provenance {
             source: self.id,
             acquisition,
             recovery,
             derived_from: DerivedFrom::None,
         });
-        ProvenanceId::from_raw(raw)
+        inner.mint_index.insert(key, id);
+        id
     }
 
     /// The store this handle mints against — clone it to keep deriving/
@@ -238,7 +309,79 @@ mod tests {
             let _ = source.mint(Acquisition::ImageRead, Recovery::Allocated);
         }
         assert_eq!(store.source_count(), 1);
-        assert_eq!(store.record_count(), 1_000_000);
+        // Same source, acquisition and recovery: one interned record, not a million.
+        assert_eq!(store.record_count(), 1);
+    }
+
+    #[test]
+    fn a_mint_with_other_recovery_or_acquisition_is_its_own_record() {
+        let store = ProvenanceStore::new();
+        let source = store.register_source(SourceKey::Path(r"C:\$MFT".to_string()));
+        let allocated = source.mint(Acquisition::ImageRead, Recovery::Allocated);
+        let carved = source.mint(Acquisition::ImageRead, Recovery::Carved);
+        let vss = source.mint(Acquisition::VssSnapshot { id: 1 }, Recovery::Allocated);
+        assert_ne!(allocated, carved);
+        assert_ne!(allocated, vss);
+        assert_eq!(
+            source.mint(Acquisition::ImageRead, Recovery::Carved),
+            carved
+        );
+        // A derivation is never interned into a plain mint.
+        let derived = store.derive(allocated, Recovery::Allocated);
+        assert_ne!(derived, allocated);
+        assert_eq!(store.record_count(), 4);
+    }
+
+    #[test]
+    fn source_keys_are_interned_without_a_second_copy() {
+        let store = ProvenanceStore::new();
+        let a = store
+            .register_source(SourceKey::Path("a".into()))
+            .source_id();
+        let b = store
+            .register_source(SourceKey::Path("b".into()))
+            .source_id();
+        assert_ne!(a, b);
+        assert_eq!(
+            store
+                .register_source(SourceKey::Path("a".into()))
+                .source_id(),
+            a
+        );
+        let inner = store.lock();
+        assert_eq!(inner.sources.len(), 2);
+        assert!(inner.source_collisions.is_empty());
+    }
+
+    #[test]
+    fn a_fingerprint_collision_still_interns_both_keys() {
+        // Force a collision by planting the second key's fingerprint on the first id.
+        let store = ProvenanceStore::new();
+        let a = store
+            .register_source(SourceKey::Path("a".into()))
+            .source_id();
+        {
+            let mut inner = store.lock();
+            let fp = fingerprint(&SourceKey::Path("b".into()));
+            inner.source_index.insert(fp, a);
+        }
+        let b = store
+            .register_source(SourceKey::Path("b".into()))
+            .source_id();
+        assert_ne!(a, b);
+        assert_eq!(
+            store
+                .register_source(SourceKey::Path("b".into()))
+                .source_id(),
+            b
+        );
+        assert_eq!(
+            store
+                .register_source(SourceKey::Path("a".into()))
+                .source_id(),
+            a
+        );
+        assert_eq!(store.source_count(), 2);
     }
 
     #[test]

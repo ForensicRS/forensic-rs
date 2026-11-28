@@ -102,9 +102,10 @@ fn pipeline(records: u64, sources: u64, error_every: u64) -> String {
         .run(&TriageSources::builder().build())
         .expect("run");
     format!(
-        "records={records} sources={sources} error_every={error_every} processed={} errors_kept={} provenance_records={} provenance_sources={}",
+        "records={records} sources={sources} error_every={error_every} processed={} errors_total={} errors_kept={} provenance_records={} provenance_sources={}",
         result.items_processed,
-        result.errors.len(),
+        result.errors.total(),
+        result.errors.kept().len(),
         store.record_count(),
         store.source_count()
     )

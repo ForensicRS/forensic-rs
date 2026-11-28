@@ -470,7 +470,13 @@ impl<'a> ParseContext<'a> {
     pub fn resolve(&self, requirement: &Requirement) -> crate::err::ForensicResult<Resolution> {
         match requirement {
             Requirement::File(spec) => {
-                let first = self.resolve_files(spec)?.into_iter().next();
+                // Stops at the first match: listing every match only to keep one would hold
+                // the whole glob result in memory (ADR-0008).
+                let first = self.sources.vfs().and_then(|vfs| {
+                    vfs.glob_iter(&spec.glob)
+                        .next()
+                        .map(|path| EvidenceLocator::root().push(LocatorSegment::Path(path)))
+                });
                 Ok(Self::first_file(first))
             }
             Requirement::Artifact(artifact) => {

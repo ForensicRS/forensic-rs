@@ -499,12 +499,11 @@ impl<W: Write + 'static, S: Write + 'static> TriageSink for ProvenanceJsonlSink<
     }
 
     fn finalize(&mut self) -> ForensicResult<()> {
-        let table = self
-            .store
-            .to_side_table(self.tool_version.clone(), self.model_version);
-        // Unlike a single dropped record, a missing side table makes every
-        // record line unreadable, so this one is an error, not a counter.
-        serde_json::to_writer(&mut self.sidecar, &table)
+        // Streamed from the store, not built as a table first (ADR-0008). Unlike a single
+        // dropped record, a missing side table makes every record line unreadable, so this
+        // one is an error, not a counter.
+        self.store
+            .write_side_table(&mut self.sidecar, &self.tool_version, self.model_version)
             .map_err(|e| crate::err::ForensicError::other("ProvenanceJsonlSink", e.to_string()))?;
         self.sidecar.write_all(b"\n")?;
         self.records.flush()?;

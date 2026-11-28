@@ -51,6 +51,11 @@ required-features = ["serde"]
 name = "byte_parsing"
 path = "examples/byte_parsing.rs"
 
+[[example]]
+name = "memory_profile"
+path = "examples/memory_profile.rs"
+required-features = ["serde"]
+
 [[bench]]
 name = "unpack"
 harness = false

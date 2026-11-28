@@ -58,8 +58,8 @@ impl CoverageReport {
         let mut gaps = Vec::new();
 
         for target in manifest.targets() {
-            let matches = fs.glob(&target.glob)?;
-            if !matches.is_empty() {
+            // Presence only needs one match, not the list of all of them (ADR-0008).
+            if fs.glob_iter(&target.glob).next().is_some() {
                 present.push(target.clone());
                 continue;
             }

@@ -1,4 +1,5 @@
 pub mod context;
+pub mod errors;
 pub mod finding;
 pub mod inventory;
 pub mod parallel;
@@ -14,7 +15,7 @@ use std::sync::Arc;
 
 use crate::{
     core::cancel::CancellationToken,
-    err::{ForensicError, ForensicResult},
+    err::ForensicResult,
     traits::forensic::{ArtifactParserFactory, ParserRun},
 };
 
@@ -48,8 +49,9 @@ pub struct PipelineResult {
     pub items_processed: u64,
     /// Total findings generated.
     pub findings_count: u64,
-    /// Non-fatal errors encountered during the run.
-    pub errors: Vec<ForensicError>,
+    /// Non-fatal errors encountered during the run: the first
+    /// [`errors::MAX_KEPT_ERRORS`] in full, all of them counted by kind.
+    pub errors: errors::ErrorLog,
 }
 
 /// Builder for constructing a `TriagePipeline` with a fluent API.
@@ -308,7 +310,7 @@ impl TriagePipeline {
             result.parsers_run.push(id);
             result.items_processed += outcome.items;
             result.findings_count += outcome.findings;
-            result.errors.extend(outcome.errors);
+            result.errors.absorb(outcome.errors);
         }
 
         // Finalize analyzers once, after every parser, so a cross-parser analyzer can tell "not
@@ -332,7 +334,7 @@ impl TriagePipeline {
         final_proc.finalize_analyzers();
         let final_outcome = final_proc.finish();
         result.findings_count += final_outcome.findings;
-        result.errors.extend(final_outcome.errors);
+        result.errors.absorb(final_outcome.errors);
 
         // Finalize all sinks
         for sink in &mut self.sinks {
@@ -348,6 +350,7 @@ impl TriagePipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::err::ForensicError;
     use crate::{
         artifact::{Artifact, RegistryArtifacts, WindowsArtifacts, WindowsEvents},
         core::fs::StdVirtualFS,
