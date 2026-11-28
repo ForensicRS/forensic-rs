@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `TriageSources::{inventory, with_inventory}` and `catalog::locate_files_in`: with an inventory
+  attached, `ParseContext::locate_artifact_files` locates artifacts in one pass over it instead of
+  every parser walking the filesystem; the files found are the same (ADR-0008).
 - `inventory::{Inventory, InventoryWriter, InventoryEntry, EntryKind, MemoryInventory,
   InventoryBuilder, InventoryStats, hash_entry}`: a source's filesystem listed once, entry by
   entry, in walk order, with each file's probed format; content hashed on demand, not during the

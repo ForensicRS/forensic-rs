@@ -37,6 +37,7 @@ pub use expand::{
 };
 pub use locate::{
     FILE_NAME_SEARCH_DEPTH, FoundBy, LocatedFile, LocatedFiles, file_name_patterns, locate_files,
+    locate_files_in,
 };
 pub use resolve::{
     ArtifactResolution, ResolvedFile, ResolvedKey, ResolvedValue, resolve_expansion,

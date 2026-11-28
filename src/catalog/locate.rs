@@ -11,12 +11,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Expansion, UnresolvedSource, resolve_expansion};
-use crate::core::fs::glob::segment_matches;
+use crate::core::fs::glob::{matches, segment_matches};
 use crate::core::fs::walk::WalkOptions;
 use crate::core::locator::{EvidenceLocator, LocatorSegment};
 use crate::core::path::{FPath, FPathBuf};
 use crate::err::ForensicError;
 use crate::field::Text;
+use crate::inventory::{EntryKind, Inventory};
 use crate::traits::vfs::{CaseSensitivity, FileSystem, FileSystemExt, VFileType};
 
 /// How deep the search by file name goes below the source's root.
@@ -186,6 +187,126 @@ pub fn locate_files(
                 found_by: FoundBy::FileName,
             };
             found.entry(entry.path).or_insert(located);
+        }
+    }
+
+    out.files = found.into_values().collect();
+    out
+}
+
+/// [`locate_files`] against `inventory` instead of walking a filesystem: one pass over the
+/// inventory for every definition's location globs, and one more by file name when nothing is
+/// at its location. The result is the same as walking the filesystem the inventory lists
+/// (ADR-0008: one walk per source, not one per parser). `cs` is that filesystem's case
+/// sensitivity.
+pub fn locate_files_in(
+    expansions: Vec<(Text, Expansion)>,
+    inventory: &dyn Inventory,
+    cs: CaseSensitivity,
+) -> LocatedFiles {
+    let mut out = LocatedFiles::default();
+    // (definition order, glob) for every file glob; directory globs name directories, which
+    // `locate_files` never returns.
+    let mut globs: Vec<(usize, Text, super::ExpandedGlob)> = Vec::new();
+    let mut names: Vec<(String, Text, Text)> = Vec::new();
+    for (order, (definition, expansion)) in expansions.into_iter().enumerate() {
+        names.extend(
+            file_name_patterns(&expansion)
+                .into_iter()
+                .map(|(pattern, artifact)| (pattern, definition.clone(), artifact)),
+        );
+        out.unresolved.extend(expansion.unresolved);
+        out.notes.extend(expansion.notes);
+        globs.extend(
+            expansion
+                .globs
+                .into_iter()
+                .filter(|g| !g.directory)
+                .map(|g| (order, definition.clone(), g)),
+        );
+    }
+
+    let mut found: BTreeMap<FPathBuf, LocatedFile> = BTreeMap::new();
+    for item in inventory.entries() {
+        let entry = match item {
+            Ok(entry) => entry,
+            Err(e) => {
+                out.errors.push(e);
+                continue;
+            }
+        };
+        let path = entry.path();
+        // The first definition (in the order given) with a matching glob wins the path, and
+        // within it the smallest (sid, artifact): what `locate_files` keeps.
+        let mut best: Option<&(usize, Text, super::ExpandedGlob)> = None;
+        for candidate in globs
+            .iter()
+            .filter(|(_, _, g)| matches(&g.pattern, path, cs))
+        {
+            let better = match best {
+                None => true,
+                Some(b) => {
+                    (candidate.0, &candidate.2.sid, &candidate.2.artifact)
+                        < (b.0, &b.2.sid, &b.2.artifact)
+                }
+            };
+            if better {
+                best = Some(candidate);
+            }
+        }
+        if let Some((_, definition, glob)) = best {
+            let path = FPathBuf::from(entry.path.clone());
+            found.entry(path.clone()).or_insert(LocatedFile {
+                locator: entry.locator(),
+                path,
+                definition: definition.clone(),
+                artifact: glob.artifact.clone(),
+                sid: glob.sid.clone(),
+                found_by: FoundBy::Location,
+            });
+        }
+    }
+
+    if found.is_empty() && !names.is_empty() {
+        let listed: BTreeSet<&str> = names.iter().map(|(p, _, _)| p.as_str()).collect();
+        out.notes.push(format!(
+            "no file at any location the definitions name; searched by file name instead: {}",
+            listed.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+        for item in inventory.entries() {
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(e) => {
+                    out.errors.push(e);
+                    continue;
+                }
+            };
+            if entry.kind != EntryKind::File {
+                continue;
+            }
+            // The walk in `locate_files` stops FILE_NAME_SEARCH_DEPTH levels down.
+            let depth = entry.path.split('/').filter(|s| !s.is_empty()).count() as u32;
+            if depth > FILE_NAME_SEARCH_DEPTH {
+                continue;
+            }
+            let Some(name) = entry.path().file_name() else {
+                continue;
+            };
+            let Some((_, definition, artifact)) = names
+                .iter()
+                .find(|(p, _, _)| segment_matches(p, name, CaseSensitivity::Insensitive))
+            else {
+                continue;
+            };
+            let path = FPathBuf::from(entry.path.clone());
+            found.entry(path.clone()).or_insert(LocatedFile {
+                locator: entry.locator(),
+                path,
+                definition: definition.clone(),
+                artifact: artifact.clone(),
+                sid: None,
+                found_by: FoundBy::FileName,
+            });
         }
     }
 

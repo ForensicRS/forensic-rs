@@ -588,7 +588,16 @@ impl<'a> ParseContext<'a> {
                 Err(e) => errors.push(e),
             }
         }
-        let mut located = locate_files(expansions, self.sources.vfs().map(|fs| fs.as_ref()));
+        // One pass over the source's inventory when it has one, instead of this parser walking
+        // the whole filesystem itself (ADR-0008).
+        let mut located = match (self.sources.inventory(), self.sources.vfs()) {
+            (Some(inventory), Some(vfs)) => crate::catalog::locate_files_in(
+                expansions,
+                inventory.as_ref(),
+                vfs.case_sensitivity(),
+            ),
+            (_, vfs) => locate_files(expansions, vfs.map(|fs| fs.as_ref())),
+        };
         errors.append(&mut located.errors);
         located.errors = errors;
         Ok(located)

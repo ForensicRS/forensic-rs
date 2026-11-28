@@ -357,8 +357,25 @@ fn the_filesystem_trait_object_works_too() {
     );
 }
 
+/// Locates `names` by walking the filesystem, and again against an inventory of it: both must
+/// find the same files the same way, with the same notes.
 fn located(sources: &TriageSources, names: &[&str]) -> LocatedFiles {
-    with_context(sources, |ctx| ctx.locate_artifact_files(names).unwrap())
+    let walked = with_context(sources, |ctx| ctx.locate_artifact_files(names).unwrap());
+    if let Some(vfs) = sources.vfs() {
+        let mut inventory = crate::inventory::MemoryInventory::new();
+        crate::inventory::InventoryBuilder::new()
+            .build(vfs, &mut inventory)
+            .unwrap();
+        let indexed = sources.clone().with_inventory(Arc::new(inventory));
+        let listed = with_context(&indexed, |ctx| ctx.locate_artifact_files(names).unwrap());
+        assert_eq!(summary(&listed), summary(&walked), "inventory vs walk");
+        assert_eq!(
+            listed.files.iter().map(|f| &f.sid).collect::<Vec<_>>(),
+            walked.files.iter().map(|f| &f.sid).collect::<Vec<_>>()
+        );
+        assert_eq!(listed.notes, walked.notes, "inventory vs walk notes");
+    }
+    walked
 }
 
 fn summary(found: &LocatedFiles) -> Vec<(&str, &str, FoundBy)> {

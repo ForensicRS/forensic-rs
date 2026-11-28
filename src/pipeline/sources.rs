@@ -1,5 +1,6 @@
 use crate::catalog::ArtifactCatalog;
 use crate::core::resolver::MountResolver;
+use crate::inventory::Inventory;
 use crate::memory::MemoryImage;
 use crate::provenance::Acquisition;
 use crate::secrets::SecretProvider;
@@ -34,6 +35,7 @@ pub struct TriageSources {
     secrets: Option<Arc<dyn SecretProvider>>,
     catalog: Option<Arc<dyn ArtifactCatalog>>,
     memory: Option<Arc<dyn MemoryImage>>,
+    inventory: Option<Arc<dyn Inventory>>,
 }
 
 impl TriageSources {
@@ -47,6 +49,7 @@ impl TriageSources {
             secrets: None,
             catalog: None,
             memory: None,
+            inventory: None,
         }
     }
 
@@ -109,6 +112,20 @@ impl TriageSources {
     pub fn catalog(&self) -> Option<&Arc<dyn ArtifactCatalog>> {
         self.catalog.as_ref()
     }
+
+    /// The inventory of [`vfs`](Self::vfs), if one was built: parsers then locate their
+    /// artifacts in one pass over it instead of walking the filesystem (ADR-0008).
+    pub fn inventory(&self) -> Option<&Arc<dyn Inventory>> {
+        self.inventory.as_ref()
+    }
+
+    /// These sources with `inventory` attached: build the inventory from [`vfs`](Self::vfs),
+    /// then hand the parsers both.
+    #[must_use]
+    pub fn with_inventory(mut self, inventory: Arc<dyn Inventory>) -> Self {
+        self.inventory = Some(inventory);
+        self
+    }
 }
 
 /// Builder for constructing `TriageSources` with the available evidence.
@@ -121,6 +138,7 @@ pub struct TriageSourcesBuilder {
     secrets: Option<Arc<dyn SecretProvider>>,
     catalog: Option<Arc<dyn ArtifactCatalog>>,
     memory: Option<Arc<dyn MemoryImage>>,
+    inventory: Option<Arc<dyn Inventory>>,
 }
 
 impl TriageSourcesBuilder {
@@ -176,6 +194,12 @@ impl TriageSourcesBuilder {
         self
     }
 
+    /// Attach the [`Inventory`] of the VFS, so artifacts are located against it.
+    pub fn inventory(mut self, inventory: Arc<dyn Inventory>) -> Self {
+        self.inventory = Some(inventory);
+        self
+    }
+
     pub fn build(self) -> TriageSources {
         TriageSources {
             vfs: self.vfs,
@@ -185,6 +209,7 @@ impl TriageSourcesBuilder {
             secrets: self.secrets,
             catalog: self.catalog,
             memory: self.memory,
+            inventory: self.inventory,
         }
     }
 }
