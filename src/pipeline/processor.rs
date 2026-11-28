@@ -397,6 +397,47 @@ where
     /// Runs every analyzer's `finalize()` (aggregate / cross-record
     /// findings). Never halts — finalize runs after all records from this
     /// parser have already been processed, in both pipelines, unconditionally.
+    /// Tells every analyzer that `parser`'s records are all in, routing what they report.
+    pub(crate) fn parser_finished(&mut self, parser: &crate::traits::forensic::ParserDescriptor) {
+        for analyzer in self.analyzers.iter_mut() {
+            let mut new_findings = Vec::new();
+            let outcome = analyzer.parser_finished(parser, &*self.context, &mut new_findings);
+            for f in new_findings {
+                route_finding(
+                    self.dest,
+                    &mut self.findings,
+                    &mut self.errors,
+                    &mut self.stopped,
+                    f,
+                );
+            }
+            if let Err(e) = outcome {
+                crate::warn!(
+                    "Analyzer '{}' parser_finished({}) failed: {}",
+                    analyzer.name(),
+                    parser.id,
+                    e
+                );
+                let finding = Finding::from_error(
+                    format!(
+                        "analyzer '{}' after parser '{}'",
+                        analyzer.name(),
+                        parser.id
+                    ),
+                    &e,
+                );
+                route_finding(
+                    self.dest,
+                    &mut self.findings,
+                    &mut self.errors,
+                    &mut self.stopped,
+                    finding,
+                );
+                self.errors.push(e);
+            }
+        }
+    }
+
     pub(crate) fn finalize_analyzers(&mut self) {
         for analyzer in self.analyzers.iter_mut() {
             let mut new_findings = Vec::new();

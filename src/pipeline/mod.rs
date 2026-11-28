@@ -304,6 +304,7 @@ impl TriagePipeline {
                     .expect("is_halted() implies halt_error is Some"));
             }
 
+            proc.parser_finished(factory.descriptor());
             proc.flush_tally();
             let outcome = proc.finish();
 
@@ -1029,6 +1030,76 @@ mod tests {
         let ctx = TriageContext::new("HOST", "TENANT");
         assert!(ctx.sources().vfs().is_none());
         assert!(ctx.sources().registry().is_none());
+    }
+
+    #[test]
+    fn analyzers_hear_when_each_parser_is_done_in_run_order() {
+        use std::sync::{Arc as StdArc, Mutex};
+        struct Recorder(StdArc<Mutex<Vec<String>>>);
+        impl Analyzer for Recorder {
+            fn name(&self) -> &str {
+                "recorder"
+            }
+            fn version(&self) -> &str {
+                env!("CARGO_PKG_VERSION")
+            }
+            fn analyze(
+                &mut self,
+                data: &ForensicData,
+                _context: &TriageContext,
+                _out: &mut Vec<Finding>,
+            ) -> ForensicResult<()> {
+                let tag = data.field_as_str("tag").unwrap_or("?").to_string();
+                self.0.lock().unwrap().push(format!("record {tag}"));
+                Ok(())
+            }
+            fn parser_finished(
+                &mut self,
+                parser: &ParserDescriptor,
+                _context: &TriageContext,
+                _out: &mut Vec<Finding>,
+            ) -> ForensicResult<()> {
+                self.0.lock().unwrap().push(format!("done {}", parser.id));
+                Ok(())
+            }
+        }
+        let record = |tag: &'static str| {
+            let mut d = ForensicData::new(
+                "H",
+                Artifact::from(WindowsEvents::Security),
+                test_provenance_id(),
+            );
+            d.add_field("tag", Field::Text(Text::Borrowed(tag)));
+            Ok(d)
+        };
+        let seen = StdArc::new(Mutex::new(Vec::new()));
+        let mut pipeline = TriagePipeline::builder()
+            .parser(Arc::new(
+                TestParserFactoryBuilder::new("first")
+                    .version("1")
+                    .with_results(vec![record("a1"), record("a2")])
+                    .build(),
+            ))
+            .parser(Arc::new(
+                TestParserFactoryBuilder::new("second")
+                    .version("1")
+                    .with_results(vec![record("b1")])
+                    .build(),
+            ))
+            .analyzer(Box::new(Recorder(StdArc::clone(&seen))))
+            .build()
+            .unwrap();
+        pipeline.run(&TriageSources::builder().build()).unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "record a1",
+                "record a2",
+                "done first",
+                "record b1",
+                "done second"
+            ]
+        );
     }
 
     #[test]

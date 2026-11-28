@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Analyzer::parser_finished` (defaulted): called after each parser's records, in run order, so a
+  join holds only the small side and streams the large one once the small side is complete.
 - `TriageSources::{inventory, with_inventory}` and `catalog::locate_files_in`: with an inventory
   attached, `ParseContext::locate_artifact_files` locates artifacts in one pass over it instead of
   every parser walking the filesystem; the files found are the same (ADR-0008).

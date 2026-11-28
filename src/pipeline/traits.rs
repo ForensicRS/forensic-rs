@@ -66,6 +66,19 @@ pub trait Analyzer {
         context: &TriageContext,
         out: &mut Vec<Finding>,
     ) -> ForensicResult<()>;
+    /// Called after each parser's records have all been analyzed, in run order, with that
+    /// parser's descriptor. Lets an analyzer that joins two artifacts hold only the small side
+    /// and stream the large one: once the parser of the small side has finished, it is
+    /// complete (ADR-0008). Default: nothing.
+    fn parser_finished(
+        &mut self,
+        parser: &crate::traits::forensic::ParserDescriptor,
+        context: &TriageContext,
+        out: &mut Vec<Finding>,
+    ) -> ForensicResult<()> {
+        let _ = (parser, context, out);
+        Ok(())
+    }
     /// Produce aggregate findings once every parser in the run has been processed, pushing
     /// them to `out`. Not called when the run halts on an error. Default implementation
     /// produces none.

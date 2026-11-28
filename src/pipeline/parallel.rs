@@ -343,6 +343,7 @@ impl ParallelPipelineTask for StandardParallelTask {
 
         // Halt or not, finalize still runs — this task has only ever had
         // one parser, so there is nothing left to skip either way.
+        proc.parser_finished(self.factory.descriptor());
         proc.finalize_analyzers();
         proc.flush_tally();
         let outcome = proc.finish();
@@ -624,6 +625,7 @@ impl ParallelPipelineTask for AnalysisModule {
                 }
             }
 
+            proc.parser_finished(factory.descriptor());
             // `is_stopped` also covers the channel's receiver having been
             // dropped mid-parse — not just an `ErrorAction::Halt` — so a
             // closed channel stops the whole module instead of wastefully
