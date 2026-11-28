@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `core::cache::{BlockCache, CachedReadAt}`: a shared, byte-bounded LRU of fixed-size blocks
+  over any `ReadAt`, with deterministic (counter-based) eviction, and
+  `Limits::max_read_cache_bytes` (64 MiB) for its budget. The file-access cache parsers and
+  file-backed stores read through instead of copying whole files (ADR-0008).
+- `provenance::{ProvenanceBackend, MemoryProvenanceBackend, StoredRecord, StoredDerivation}` and
+  `ProvenanceStore::with_backend`/`health`: the store's sources and records live in a pluggable,
+  append-only backend, in memory by default; a file-backed one (downstream) keeps a run's
+  provenance off the heap. The store still owns minting and interning.
 - `pipeline::errors::{ErrorLog, MAX_KEPT_ERRORS}`: a run's non-fatal errors as the first 100 in
   full plus counts by `ErrorKind`; `PipelineEvent::TaskErrorsDropped` carries a worker's counts.
 - `ProvenanceStore::write_side_table`: streams `provenance.json` element by element, the same

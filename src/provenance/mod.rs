@@ -36,6 +36,7 @@
 //! built from.
 
 mod anomalies;
+mod backend;
 mod confidence;
 mod ids;
 mod model;
@@ -46,6 +47,7 @@ mod store;
 mod tracked;
 
 pub use anomalies::{Anomalies, AnomalyDetail, AnomalyFlags};
+pub use backend::{MemoryProvenanceBackend, ProvenanceBackend, StoredDerivation, StoredRecord};
 pub use confidence::Confidence;
 pub use ids::{ProvenanceId, SourceId};
 pub use model::{

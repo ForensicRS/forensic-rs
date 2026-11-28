@@ -6,22 +6,22 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::anomalies::Anomalies;
+use super::backend::{MemoryProvenanceBackend, ProvenanceBackend, StoredDerivation, StoredRecord};
 use super::confidence::{Confidence, fold_chain_confidence};
 use super::ids::{ProvenanceId, SourceId};
 use super::model::{
     Acquisition, DerivedFrom, MergeReason, Provenance, ProvenanceSnapshot, Recovery, SourceKey,
 };
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct ProvenanceStoreInner {
-    // Arenas, indexed by raw id. `Vec` (not `HashMap`) is what makes
-    // side-table serialization deterministic: it's walked in insertion
-    // order, never in `HashMap` iteration order.
-    pub(super) records: Vec<Provenance>,
-    pub(super) sources: Vec<SourceKey>,
+    // Sources and records, addressed by raw id in append order: what makes
+    // side-table serialization deterministic. In memory or on disk, per the
+    // backend (ADR-0008).
+    backend: Box<dyn ProvenanceBackend>,
     // Dedup lookups only — never walked for serialization. Neither holds a
     // second copy of a `SourceKey` (ADR-0008): `source_index` maps a key's
-    // fingerprint to the first source with it, confirmed against `sources`;
+    // fingerprint to the first source with it, confirmed against the backend;
     // the rare second key with the same fingerprint goes in
     // `source_collisions`.
     source_index: HashMap<u64, SourceId>,
@@ -31,61 +31,155 @@ pub(super) struct ProvenanceStoreInner {
     mint_index: HashMap<(SourceId, Acquisition, Recovery), ProvenanceId>,
 }
 
+impl Default for ProvenanceStoreInner {
+    fn default() -> Self {
+        Self::with_backend(Box::new(MemoryProvenanceBackend::new()))
+    }
+}
+
 fn fingerprint(key: &SourceKey) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut hasher);
     hasher.finish()
 }
 
+fn to_stored(record: &Provenance) -> StoredRecord {
+    StoredRecord {
+        source: record.source.raw(),
+        acquisition: record.acquisition,
+        recovery: record.recovery,
+        derived_from: match &record.derived_from {
+            DerivedFrom::None => StoredDerivation::None,
+            DerivedFrom::Single(parent) => StoredDerivation::Single(parent.raw()),
+            DerivedFrom::Merged(parents, reason) => {
+                StoredDerivation::Merged(parents.iter().map(|p| p.raw()).collect(), *reason)
+            }
+        },
+    }
+}
+
+fn from_stored(record: StoredRecord) -> Provenance {
+    Provenance {
+        source: SourceId::from_raw(record.source),
+        acquisition: record.acquisition,
+        recovery: record.recovery,
+        derived_from: match record.derived_from {
+            StoredDerivation::None => DerivedFrom::None,
+            StoredDerivation::Single(parent) => DerivedFrom::Single(ProvenanceId::from_raw(parent)),
+            StoredDerivation::Merged(parents, reason) => DerivedFrom::Merged(
+                parents.into_iter().map(ProvenanceId::from_raw).collect(),
+                reason,
+            ),
+        },
+    }
+}
+
 impl ProvenanceStoreInner {
+    /// A store over `backend`. A backend that already holds entries (reopened) gets its dedup
+    /// lookups rebuilt, so interning continues where it left off.
+    fn with_backend(backend: Box<dyn ProvenanceBackend>) -> Self {
+        let mut inner = Self {
+            backend,
+            source_index: HashMap::new(),
+            source_collisions: HashMap::new(),
+            mint_index: HashMap::new(),
+        };
+        if inner.backend.source_count() > 0 || inner.backend.record_count() > 0 {
+            inner.rebuild_indexes();
+        }
+        inner
+    }
+
+    pub(super) fn source(&self, id: SourceId) -> Option<SourceKey> {
+        self.backend.source(id.raw())
+    }
+
+    pub(super) fn record(&self, id: ProvenanceId) -> Option<Provenance> {
+        self.backend.record(id.raw()).map(from_stored)
+    }
+
+    pub(super) fn source_count(&self) -> u32 {
+        self.backend.source_count()
+    }
+
+    pub(super) fn record_count(&self) -> u32 {
+        self.backend.record_count()
+    }
+
+    pub(super) fn health(&self) -> crate::err::ForensicResult<()> {
+        self.backend.health()
+    }
+
+    pub(super) fn push(&mut self, record: &Provenance) -> ProvenanceId {
+        ProvenanceId::from_raw(self.backend.append_record(to_stored(record)))
+    }
+
     fn find_source(&self, key: &SourceKey) -> Option<SourceId> {
         let id = *self.source_index.get(&fingerprint(key))?;
-        if self.sources.get(id.raw() as usize) == Some(key) {
+        if self.backend.source(id.raw()).as_ref() == Some(key) {
             return Some(id);
         }
         self.source_collisions.get(key).copied()
     }
 
-    fn intern_source(&mut self, key: SourceKey) -> SourceId {
+    pub(super) fn intern_source(&mut self, key: SourceKey) -> SourceId {
         if let Some(id) = self.find_source(&key) {
             return id;
         }
-        let id = SourceId::from_raw(self.sources.len() as u32);
-        match self.source_index.entry(fingerprint(&key)) {
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(id);
-            }
-            std::collections::hash_map::Entry::Occupied(_) => {
-                self.source_collisions.insert(key.clone(), id);
-            }
+        let fp = fingerprint(&key);
+        let collision = self.source_index.contains_key(&fp);
+        let id = SourceId::from_raw(self.backend.append_source(key.clone()));
+        if collision {
+            self.source_collisions.insert(key, id);
+        } else {
+            self.source_index.insert(fp, id);
         }
-        self.sources.push(key);
         id
     }
 
-    /// Rebuilds the dedup lookups from the arenas, after they were loaded
-    /// wholesale (a deserialized side table).
+    /// Appends sources and records loaded wholesale (a deserialized side
+    /// table), keeping their indices, then rebuilds the dedup lookups.
     #[cfg(feature = "serde")]
-    pub(super) fn rebuild_indexes(&mut self) {
+    pub(super) fn load(&mut self, sources: Vec<SourceKey>, records: Vec<Provenance>) {
+        for key in sources {
+            self.backend.append_source(key);
+        }
+        for record in &records {
+            self.backend.append_record(to_stored(record));
+        }
+        self.rebuild_indexes();
+    }
+
+    /// Rebuilds the dedup lookups from the backend.
+    fn rebuild_indexes(&mut self) {
         self.source_index.clear();
         self.source_collisions.clear();
         self.mint_index.clear();
-        for (raw, key) in self.sources.iter().enumerate() {
-            let id = SourceId::from_raw(raw as u32);
-            match self.source_index.entry(fingerprint(key)) {
+        for raw in 0..self.backend.source_count() {
+            let Some(key) = self.backend.source(raw) else {
+                continue;
+            };
+            let id = SourceId::from_raw(raw);
+            match self.source_index.entry(fingerprint(&key)) {
                 std::collections::hash_map::Entry::Vacant(slot) => {
                     slot.insert(id);
                 }
                 std::collections::hash_map::Entry::Occupied(_) => {
-                    self.source_collisions.entry(key.clone()).or_insert(id);
+                    self.source_collisions.entry(key).or_insert(id);
                 }
             }
         }
-        for (raw, record) in self.records.iter().enumerate() {
-            if matches!(record.derived_from, DerivedFrom::None) {
+        for raw in 0..self.backend.record_count() {
+            if let Some(record) = self.backend.record(raw)
+                && record.derived_from == StoredDerivation::None
+            {
                 self.mint_index
-                    .entry((record.source, record.acquisition, record.recovery))
-                    .or_insert(ProvenanceId::from_raw(raw as u32));
+                    .entry((
+                        SourceId::from_raw(record.source),
+                        record.acquisition,
+                        record.recovery,
+                    ))
+                    .or_insert(ProvenanceId::from_raw(raw));
             }
         }
     }
@@ -111,6 +205,21 @@ impl Default for ProvenanceStore {
 impl ProvenanceStore {
     pub fn new() -> Self {
         Self(Arc::new(Mutex::new(ProvenanceStoreInner::default())))
+    }
+
+    /// A store that keeps its sources and records in `backend` (e.g. a file-backed one, so a
+    /// run's provenance does not stay resident; ADR-0008). A backend that already holds
+    /// entries continues interning from them.
+    pub fn with_backend(backend: Box<dyn ProvenanceBackend>) -> Self {
+        Self(Arc::new(Mutex::new(ProvenanceStoreInner::with_backend(
+            backend,
+        ))))
+    }
+
+    /// The first storage error the backend hit, if any. Check it before trusting a finished
+    /// run's provenance; an in-memory store never fails.
+    pub fn health(&self) -> crate::err::ForensicResult<()> {
+        self.lock().health()
     }
 
     /// Locks the inner arena. `pub(super)` (rather than private) so sibling
@@ -147,18 +256,15 @@ impl ProvenanceStore {
     /// Panics if `parent` was not returned by this same store.
     pub fn derive(&self, parent: ProvenanceId, recovery: Recovery) -> ProvenanceId {
         let mut inner = self.lock();
-        let (source, acquisition) = {
-            let record = &inner.records[parent.raw() as usize];
-            (record.source, record.acquisition)
-        };
-        let raw = inner.records.len() as u32;
-        inner.records.push(Provenance {
-            source,
-            acquisition,
+        let parent_record = inner
+            .record(parent)
+            .expect("derive: parent was not returned by this store");
+        inner.push(&Provenance {
+            source: parent_record.source,
+            acquisition: parent_record.acquisition,
             recovery,
             derived_from: DerivedFrom::Single(parent),
-        });
-        ProvenanceId::from_raw(raw)
+        })
     }
 
     /// Merges several parents into one record. All of `parents` are retained
@@ -177,20 +283,22 @@ impl ProvenanceStore {
     pub fn merge(&self, parents: &[ProvenanceId], reason: MergeReason) -> ProvenanceId {
         assert!(!parents.is_empty(), "merge requires at least one parent");
         let mut inner = self.lock();
+        // Check every parent up front so a bad id panics here, not
+        // confusingly deep inside a later confidence fold.
+        let mut source = None;
         for parent in parents {
-            // Bounds-check every parent up front so a bad id panics here,
-            // not confusingly deep inside a later confidence fold.
-            let _ = &inner.records[parent.raw() as usize];
+            let record = inner
+                .record(*parent)
+                .expect("merge: parent was not returned by this store");
+            source.get_or_insert(record.source);
         }
-        let source = inner.records[parents[0].raw() as usize].source;
-        let raw = inner.records.len() as u32;
-        inner.records.push(Provenance {
+        let source = source.expect("merge requires at least one parent");
+        inner.push(&Provenance {
             source,
             acquisition: Acquisition::ImageRead,
             recovery: Recovery::Allocated,
             derived_from: DerivedFrom::Merged(parents.to_vec().into_boxed_slice(), reason),
-        });
-        ProvenanceId::from_raw(raw)
+        })
     }
 
     /// Computes the [`Confidence`] of `id`, folding over its entire
@@ -201,13 +309,9 @@ impl ProvenanceStore {
     pub fn confidence(&self, id: ProvenanceId, anomalies: &Anomalies) -> Confidence {
         let chain = fold_chain_confidence(id, |lookup_id| {
             let inner = self.lock();
-            inner.records.get(lookup_id.raw() as usize).map(|record| {
-                (
-                    record.acquisition,
-                    record.recovery,
-                    record.derived_from.clone(),
-                )
-            })
+            inner
+                .record(lookup_id)
+                .map(|record| (record.acquisition, record.recovery, record.derived_from))
         });
         chain.min(anomalies.confidence_ceiling())
     }
@@ -217,8 +321,8 @@ impl ProvenanceStore {
     /// — e.g. a dangling reference from a malformed deserialized store.
     pub fn get(&self, id: ProvenanceId) -> Option<ProvenanceSnapshot> {
         let inner = self.lock();
-        let record = inner.records.get(id.raw() as usize)?;
-        let source = inner.sources.get(record.source.raw() as usize)?.clone();
+        let record = inner.record(id)?;
+        let source = inner.source(record.source)?;
         Some(ProvenanceSnapshot {
             source,
             acquisition: record.acquisition,
@@ -231,12 +335,12 @@ impl ProvenanceStore {
     /// guarantee's test (and general introspection) — not gated behind
     /// `serde`, unlike the side-table export.
     pub fn source_count(&self) -> usize {
-        self.lock().sources.len()
+        self.lock().source_count() as usize
     }
 
     /// Number of provenance records minted/derived/merged so far.
     pub fn record_count(&self) -> usize {
-        self.lock().records.len()
+        self.lock().record_count() as usize
     }
 
     /// Every [`ProvenanceId`] currently resolvable in this store, in minting
@@ -275,8 +379,7 @@ impl SourceHandle {
         if let Some(&id) = inner.mint_index.get(&key) {
             return id;
         }
-        let id = ProvenanceId::from_raw(inner.records.len() as u32);
-        inner.records.push(Provenance {
+        let id = inner.push(&Provenance {
             source: self.id,
             acquisition,
             recovery,
@@ -349,8 +452,29 @@ mod tests {
             a
         );
         let inner = store.lock();
-        assert_eq!(inner.sources.len(), 2);
+        assert_eq!(inner.source_count(), 2);
         assert!(inner.source_collisions.is_empty());
+    }
+
+    #[test]
+    fn a_store_over_a_filled_backend_keeps_interning() {
+        let mut backend = MemoryProvenanceBackend::new();
+        let a = backend.append_source(SourceKey::Path("a".into()));
+        backend.append_record(StoredRecord {
+            source: a,
+            acquisition: Acquisition::ImageRead,
+            recovery: Recovery::Allocated,
+            derived_from: StoredDerivation::None,
+        });
+        let store = ProvenanceStore::with_backend(Box::new(backend));
+        let handle = store.register_source(SourceKey::Path("a".into()));
+        assert_eq!(handle.source_id(), SourceId::from_raw(a));
+        assert_eq!(
+            handle.mint(Acquisition::ImageRead, Recovery::Allocated),
+            ProvenanceId::from_raw(0)
+        );
+        assert_eq!((store.source_count(), store.record_count()), (1, 1));
+        assert!(store.health().is_ok());
     }
 
     #[test]
@@ -453,16 +577,14 @@ mod tests {
         {
             let mut inner = store.lock();
             let source_id = SourceId::from_raw(0);
-            inner
-                .sources
-                .push(SourceKey::Synthetic("cycle".to_string()));
-            inner.records.push(Provenance {
+            inner.intern_source(SourceKey::Synthetic("cycle".to_string()));
+            inner.push(&Provenance {
                 source: source_id,
                 acquisition: Acquisition::ImageRead,
                 recovery: Recovery::Allocated,
                 derived_from: DerivedFrom::Single(ProvenanceId::from_raw(1)),
             });
-            inner.records.push(Provenance {
+            inner.push(&Provenance {
                 source: source_id,
                 acquisition: Acquisition::ImageRead,
                 recovery: Recovery::Allocated,

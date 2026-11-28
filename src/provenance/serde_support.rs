@@ -88,10 +88,11 @@ impl ProvenanceStore {
         ProvenanceSideTable {
             tool_version: tool_version.into(),
             model_version,
-            sources: inner.sources.clone(),
-            records: inner
-                .records
-                .iter()
+            sources: (0..inner.source_count())
+                .filter_map(|raw| inner.source(super::ids::SourceId::from_raw(raw)))
+                .collect(),
+            records: (0..inner.record_count())
+                .filter_map(|raw| inner.record(super::ids::ProvenanceId::from_raw(raw)))
                 .map(|record| ProvenanceRecordDto {
                     source: record.source.raw(),
                     acquisition: record.acquisition,
@@ -119,15 +120,23 @@ impl ProvenanceStore {
         w.write_all(b",\"model_version\":").map_err(io)?;
         serde_json::to_writer(&mut w, &model_version)?;
         w.write_all(b",\"sources\":[").map_err(io)?;
-        for (i, source) in inner.sources.iter().enumerate() {
-            if i > 0 {
+        for raw in 0..inner.source_count() {
+            // A side table with a hole would shift every later index, so an entry the
+            // backend cannot read back fails the write instead.
+            let source = inner
+                .source(super::ids::SourceId::from_raw(raw))
+                .ok_or_else(|| unreadable("source", raw))?;
+            if raw > 0 {
                 w.write_all(b",").map_err(io)?;
             }
-            serde_json::to_writer(&mut w, source)?;
+            serde_json::to_writer(&mut w, &source)?;
         }
         w.write_all(b"],\"records\":[").map_err(io)?;
-        for (i, record) in inner.records.iter().enumerate() {
-            if i > 0 {
+        for raw in 0..inner.record_count() {
+            let record = inner
+                .record(super::ids::ProvenanceId::from_raw(raw))
+                .ok_or_else(|| unreadable("record", raw))?;
+            if raw > 0 {
                 w.write_all(b",").map_err(io)?;
             }
             serde_json::to_writer(
@@ -143,7 +152,15 @@ impl ProvenanceStore {
         w.write_all(b"]}").map_err(io)?;
         Ok(())
     }
+}
 
+fn unreadable(what: &str, raw: u32) -> serde_json::Error {
+    serde_json::Error::io(std::io::Error::other(format!(
+        "the provenance backend cannot read {what} {raw} back"
+    )))
+}
+
+impl ProvenanceStore {
     /// Rebuilds a store from a previously exported side table.
     ///
     /// This does not validate that every `source`/`derived_from` reference in
@@ -159,8 +176,7 @@ impl ProvenanceStore {
 
         let store = ProvenanceStore::new();
         let mut inner = store.lock();
-        inner.sources = table.sources;
-        inner.records = table
+        let records: Vec<Provenance> = table
             .records
             .into_iter()
             .map(|dto| Provenance {
@@ -170,7 +186,7 @@ impl ProvenanceStore {
                 derived_from: dto.derived_from.into_model(),
             })
             .collect();
-        inner.rebuild_indexes();
+        inner.load(table.sources, records);
         drop(inner);
         store
     }
@@ -332,16 +348,14 @@ mod tests {
             use crate::provenance::ids::SourceId;
             use crate::provenance::model::Provenance;
             let mut inner = store.lock();
-            inner
-                .sources
-                .push(SourceKey::Synthetic("cycle".to_string()));
-            inner.records.push(Provenance {
+            inner.intern_source(SourceKey::Synthetic("cycle".to_string()));
+            inner.push(&Provenance {
                 source: SourceId::from_raw(0),
                 acquisition: Acquisition::ImageRead,
                 recovery: Recovery::Allocated,
                 derived_from: DerivedFrom::Single(ProvenanceId::from_raw(1)),
             });
-            inner.records.push(Provenance {
+            inner.push(&Provenance {
                 source: SourceId::from_raw(0),
                 acquisition: Acquisition::ImageRead,
                 recovery: Recovery::Allocated,

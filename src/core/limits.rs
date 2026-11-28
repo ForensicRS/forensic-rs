@@ -50,6 +50,10 @@ pub struct Limits {
     /// this resolution, not bytes currently resident, so whether a run hits them must depend
     /// only on the evidence, never on cache pressure.
     pub max_resident_bytes: u64,
+    /// Byte budget of a [`BlockCache`](crate::core::cache::BlockCache) built with
+    /// `BlockCache::with_limits`: the blocks of evidence files and file-backed stores kept
+    /// resident between reads (ADR-0008).
+    pub max_read_cache_bytes: u64,
 }
 
 impl Default for Limits {
@@ -61,6 +65,7 @@ impl Default for Limits {
             max_expansion_ratio: 200,
             materialize_in_memory_limit: 32 << 20, // 32 MiB
             max_resident_bytes: 256 << 20,         // 256 MiB
+            max_read_cache_bytes: 64 << 20,        // 64 MiB
         }
     }
 }
