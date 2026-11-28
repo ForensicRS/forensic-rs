@@ -180,6 +180,15 @@ impl TriageContext {
         self
     }
 
+    /// Uses `store` as this run's [`ProvenanceStore`], e.g. one built with
+    /// [`ProvenanceStore::with_backend`] so the run's provenance is not kept resident
+    /// (ADR-0008). Call before anything mints against the default store.
+    #[must_use]
+    pub fn with_provenance_store(mut self, store: ProvenanceStore) -> Self {
+        self.provenance_store = store;
+        self
+    }
+
     /// Installs `sources` as this context's [`SourceView`]. Called by the pipeline at run start,
     /// once per worker (each holding its own `TriageContext` clone, so this never races).
     pub(crate) fn attach_sources(&mut self, sources: &TriageSources) {

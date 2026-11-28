@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `TriageContext::with_provenance_store`: run with a store over another backend.
 - `BlockCache::invalidate` (for append-only files whose last block grows), `Serialize`/
   `Deserialize` on `StoredRecord`/`StoredDerivation`, and `ProvenanceJsonlSink` refusing to write a
   side table when the store's backend reports a storage error.
