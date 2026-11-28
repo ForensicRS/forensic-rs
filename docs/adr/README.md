@@ -24,3 +24,4 @@ it.
 | [0005](0005-determinism-contract.md) | Determinism contract: output is a function of the evidence | accepted |
 | [0006](0006-plan-and-lock.md) | Plans with selectors, resolved into a lock | proposed |
 | [0007](0007-sealing.md) | Sealing plans and results outside core | proposed |
+| [0008](0008-bounded-memory.md) | Resident memory does not scale with the evidence | accepted |

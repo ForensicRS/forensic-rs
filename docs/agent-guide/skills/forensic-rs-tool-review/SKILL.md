@@ -51,6 +51,7 @@ DFIR tools parse data that may be corrupted by accident or deliberately manipula
 - For any structure with more than a couple of fields, prefer `ByteReader`+`FromBytes` over manual offset math — the cursor tracks position and composes across nested structs, catching boundary cases hand-rolled arithmetic tends to miss.
 - Check decompression call sites (`decompress()` with LZNT1/Xpress/Xpress+Huffman) for missing output-size bounds when input is attacker-influenced — an unbounded decompression is a realistic DoS vector against a triage tool ingesting untrusted images.
 - Require that a malformed or truncated artifact degrades to a `Finding`/`ForensicError`, never a crash. A parser that panics on bad input means evidence went unexamined — promote that failure into a `ProcessingError` finding (`Finding::from_error`) instead of losing it silently.
+- Flag memory that grows with the evidence (ADR-0008): a `Vec` of every record, file, path or entry; `walk(..).collect()`; reading a whole multi-GB file (`read_to_end`, `read_all`) to parse it; an analyzer that keeps every record of one artifact to join against another. Resident memory must be bounded by `Limits` and cache budgets. In order of preference: stream (`ParserRun::push`, lazy iterators, chunked reads), intern, read through a bounded cache, and only then spill to a caller-provided work dir. A join holds the small side and streams the large one.
 
 ## Code-quality conformance checklist
 

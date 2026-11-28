@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- ADR-0008 (bounded memory): resident memory must not scale with the evidence; AGENTS.md
+  "Memory Bounds" and the tool-review skill check for it.
 - `ValueSchema::Constrained` with `Constrained { description, default, allowed, minimum, maximum }`,
   built with `ValueSchema::{description, default_value, one_of, minimum, maximum}`: a tool's
   parameters say what they mean, what they default to, and which values and ranges they accept.

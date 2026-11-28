@@ -282,6 +282,17 @@ let pid: Option<u64> = data.get_u64("pid");
 let name: Option<&str> = data.get_str("process_name");
 ```
 
+### Memory Bounds
+
+Resident memory must not scale with the evidence: not with the number of files, records, paths or entries ([ADR-0008](docs/adr/0008-bounded-memory.md)). Evidence is routinely multi-GB ($MFT, EVTX, Windows.edb) and runs hold millions of records. What may be resident: fixed budgets (`Limits`), bounded caches, one unit of work (a chunk, a page, one directory listing), tables per artifact kind, and the small side of a join. In order of preference:
+
+1. **Stream.** Return iterators, not `Vec`, for anything evidence-sized. Parsers use `ParserRun::push` or a lazy pull, never collect every record first. Walk with `walk()`/`glob_iter()` lazily; never `walk(..).collect()`. Read big files in chunks through `ReadAt`, not `read_to_end`.
+2. **Intern.** Identical values get one entry (provenance mints per source, not per record).
+3. **Read through a bounded cache** of file accesses instead of copying evidence into memory.
+4. **Spill** to a caller-provided work directory, only for unbounded data that must be read back at random. Growable stores are traits with an in-memory implementation here; file-backed ones live downstream.
+
+Joins hold the small side and stream the large one (order the producers so the small side arrives first) instead of buffering both.
+
 ### Field Types
 
 The `Field` enum is the union type for all artifact field values:
