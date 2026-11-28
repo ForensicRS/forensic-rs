@@ -51,7 +51,7 @@
 //! | [`TriageSources`] | **none** – created on the worker thread via the sources factory |
 //! | [`TriageSink`] | **none** – only ever called from the main thread |
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -60,6 +60,7 @@ use std::thread;
 use compact_str::CompactString;
 
 use crate::{
+    component::ComponentRef,
     core::cancel::CancellationToken,
     data::ForensicData,
     err::{ForensicError, ForensicResult},
@@ -107,6 +108,13 @@ pub enum PipelineEvent {
 pub trait ParallelPipelineTask: Send + 'static {
     /// Short identifier, used in results and log messages.
     fn name(&self) -> &str;
+
+    /// Every parser, enricher and analyzer this task runs, with its version (see
+    /// [`crate::component`]). Called before the task is moved onto a worker, so
+    /// [`ParallelPipeline::components`] can list them for a run manifest. Required: a task that
+    /// produced records without declaring what produced them would make the run
+    /// irreproducible.
+    fn components(&self) -> BTreeSet<ComponentRef>;
 
     /// Execute the task, streaming events to the main thread.
     ///
@@ -200,6 +208,19 @@ pub struct StandardParallelTask {
 impl ParallelPipelineTask for StandardParallelTask {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn components(&self) -> BTreeSet<ComponentRef> {
+        let parser = std::iter::once(ComponentRef::of_parser(self.factory.as_ref()));
+        let enrichers = self
+            .enrichers
+            .iter()
+            .map(|e| ComponentRef::of_enricher(e.as_ref()));
+        let analyzers = self
+            .analyzers
+            .iter()
+            .map(|a| ComponentRef::of_analyzer(a.as_ref()));
+        parser.chain(enrichers).chain(analyzers).collect()
     }
 
     fn run(self: Box<Self>, tx: SyncSender<PipelineEvent>) {
@@ -474,6 +495,19 @@ pub struct AnalysisModule {
 impl ParallelPipelineTask for AnalysisModule {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn components(&self) -> BTreeSet<ComponentRef> {
+        let parsers = self
+            .parsers
+            .iter()
+            .map(|p| ComponentRef::of_parser(p.as_ref()));
+        let enrichers = self
+            .enrichers
+            .iter()
+            .map(|e| ComponentRef::of_enricher(e.as_ref()));
+        let analyzer = std::iter::once(ComponentRef::of_analyzer(self.analyzer.as_ref()));
+        parsers.chain(enrichers).chain(analyzer).collect()
     }
 
     fn run(self: Box<Self>, tx: SyncSender<PipelineEvent>) {
@@ -769,6 +803,14 @@ pub struct ParallelPipeline {
 impl ParallelPipeline {
     pub fn builder() -> ParallelPipelineBuilder {
         ParallelPipelineBuilder::new()
+    }
+
+    /// Every component of every task, plus the sinks, with versions, sorted. Call it before
+    /// [`Self::run`], which consumes the tasks. See [`crate::component`].
+    pub fn components(&self) -> BTreeSet<ComponentRef> {
+        let tasks = self.tasks.iter().flat_map(|t| t.components());
+        let sinks = self.sinks.iter().map(|s| ComponentRef::of_sink(s.as_ref()));
+        tasks.chain(sinks).collect()
     }
 
     /// Execute all tasks in parallel and route results to the shared sinks.
@@ -1186,6 +1228,10 @@ mod tests {
     }
 
     impl TriageSink for CountingSink {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &str {
             "counting_sink"
         }
@@ -1424,6 +1470,10 @@ mod tests {
         }
 
         impl Analyzer for CancellingAnalyzer {
+            fn version(&self) -> &str {
+                env!("CARGO_PKG_VERSION")
+            }
+
             fn name(&self) -> &str {
                 "cancelling_analyzer"
             }
@@ -1468,6 +1518,10 @@ mod tests {
         impl ParallelPipelineTask for PanicTask {
             fn name(&self) -> &str {
                 "panic"
+            }
+
+            fn components(&self) -> BTreeSet<ComponentRef> {
+                BTreeSet::new()
             }
 
             fn run(self: Box<Self>, _tx: SyncSender<PipelineEvent>) {
@@ -1522,6 +1576,10 @@ mod tests {
     }
 
     impl crate::pipeline::traits::Analyzer for CountingAnalyzer {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &str {
             "counting_analyzer"
         }
@@ -1855,6 +1913,10 @@ mod tests {
         }
     }
     impl TriageSink for CollectingSink {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &str {
             "collecting_sink"
         }
@@ -1947,6 +2009,10 @@ mod tests {
     }
 
     impl Analyzer for NestedPathReadingAnalyzer {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &str {
             "nested_path_reading"
         }

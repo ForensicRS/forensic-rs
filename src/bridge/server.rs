@@ -363,6 +363,7 @@ mod tests {
     fn tool(id: &str) -> Arc<dyn ForensicTool> {
         Arc::new(NoopTool(ToolDescriptor {
             id: id.to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
             title: id.to_string(),
             description: "noop".to_string(),
             input_schema: ValueSchema::Any,

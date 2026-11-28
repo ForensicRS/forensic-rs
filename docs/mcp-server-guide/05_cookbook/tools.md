@@ -20,6 +20,7 @@ impl ServerInfoTool {
         Self {
             descriptor: ToolDescriptor {
                 id: "server.info".into(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 title: "Server Information".into(),
                 description: "Returns information about this forensic server.".into(),
                 input_schema: ValueSchema::object()
@@ -85,6 +86,7 @@ impl SearchTool {
         Self {
             descriptor: ToolDescriptor {
                 id: "evidence.search".into(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 title: "Search Evidence".into(),
                 description: "Searches evidence for a query string.".into(),
                 input_schema: ValueSchema::object()
@@ -166,6 +168,7 @@ impl FileExtractTool {
         Self {
             descriptor: ToolDescriptor {
                 id: "evidence.extract".into(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 title: "Extract File Content".into(),
                 description: "Extracts content from a file as binary data.".into(),
                 input_schema: ValueSchema::object()
@@ -236,6 +239,7 @@ impl ListArtifactsTool {
         Self {
             descriptor: ToolDescriptor {
                 id: "case.artifacts".into(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 title: "List Case Artifacts".into(),
                 description: "Lists available artifacts in the case.".into(),
                 input_schema: ValueSchema::object()
@@ -344,6 +348,7 @@ impl DeepScanTool {
         Self {
             descriptor: ToolDescriptor {
                 id: "analysis.deep_scan".into(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 title: "Deep Analysis Scan".into(),
                 description: "Performs comprehensive analysis of evidence.".into(),
                 input_schema: ValueSchema::object()

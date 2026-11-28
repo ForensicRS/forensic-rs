@@ -54,6 +54,10 @@ struct MagicFactory {
 }
 
 impl FormatFactory for MagicFactory {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &'static str {
         self.name
     }
@@ -86,6 +90,10 @@ impl FormatFactory for MagicFactory {
 /// through `resolve` rather than being silently treated as "no match".
 struct AlwaysErrorsFactory;
 impl FormatFactory for AlwaysErrorsFactory {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &'static str {
         "zz-always-errors"
     }
@@ -287,6 +295,10 @@ fn format_factory_and_mount_resolver_trait_objects_are_send_and_sync() {
 struct LogSetFactory;
 
 impl FormatFactory for LogSetFactory {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &'static str {
         "log-set"
     }
@@ -440,6 +452,10 @@ fn a_file_set_is_cached_by_locator_like_any_other_mount() {
 fn companion_discovery_helpers_resolve_against_the_targets_own_directory() {
     struct AssertingFactory;
     impl FormatFactory for AssertingFactory {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &'static str {
             "asserting"
         }
@@ -490,6 +506,10 @@ fn companion_discovery_helpers_resolve_against_the_targets_own_directory() {
 fn companion_discovery_declines_for_a_target_that_is_not_a_path() {
     struct NonPathFactory;
     impl FormatFactory for NonPathFactory {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &'static str {
             "non-path"
         }

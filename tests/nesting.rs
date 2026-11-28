@@ -71,6 +71,10 @@ fn parse_toy_zip(bytes: &[u8]) -> Option<InMemoryVirtualFileSystem> {
 
 struct ToyZipFactory;
 impl FormatFactory for ToyZipFactory {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &'static str {
         "toy-zip"
     }
@@ -145,6 +149,10 @@ impl StructuredObject for ToyPe {
 
 struct ToyPeFactory;
 impl FormatFactory for ToyPeFactory {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &'static str {
         "toy-pe"
     }

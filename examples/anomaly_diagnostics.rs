@@ -95,6 +95,10 @@ struct ThresholdAnalyzer {
 }
 
 impl Analyzer for ThresholdAnalyzer {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "threshold_analyzer"
     }
@@ -126,6 +130,10 @@ impl Analyzer for ThresholdAnalyzer {
 struct PrintingSink;
 
 impl TriageSink for PrintingSink {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "printing_sink"
     }

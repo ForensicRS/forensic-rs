@@ -155,6 +155,16 @@ impl ResidentCache {
 }
 
 impl MountResolver {
+    /// Every registered format factory with its version, sorted. An engine records these in
+    /// its run manifest next to the pipeline's components (see [`crate::component`]): they
+    /// decide how the evidence was mounted.
+    pub fn components(&self) -> BTreeSet<crate::component::ComponentRef> {
+        self.factories
+            .iter()
+            .map(|f| crate::component::ComponentRef::of_format(f.as_ref()))
+            .collect()
+    }
+
     pub fn builder() -> MountResolverBuilder {
         MountResolverBuilder::new()
     }
@@ -573,6 +583,10 @@ mod tests {
     /// Claims any bytes starting with "REG", mounts a fixed empty registry.
     struct RegistryFactory;
     impl FormatFactory for RegistryFactory {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &'static str {
             "test-registry"
         }
@@ -705,6 +719,10 @@ mod tests {
         // to a later caller asking for a *different* kind at the identical locator.
         struct DualKindFactory;
         impl FormatFactory for DualKindFactory {
+            fn version(&self) -> &str {
+                env!("CARGO_PKG_VERSION")
+            }
+
             fn name(&self) -> &'static str {
                 "test-dual-database"
             }
@@ -1001,6 +1019,10 @@ mod tests {
     fn builder_factories_registers_every_factory_in_one_call() {
         struct AnotherRegistryFactory;
         impl FormatFactory for AnotherRegistryFactory {
+            fn version(&self) -> &str {
+                env!("CARGO_PKG_VERSION")
+            }
+
             fn name(&self) -> &'static str {
                 "test-registry-2"
             }

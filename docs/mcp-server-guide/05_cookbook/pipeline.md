@@ -106,6 +106,7 @@ impl SuspiciousAutorunAnalyzer {
 
 impl Analyzer for SuspiciousAutorunAnalyzer {
     fn name(&self) -> &str { "suspicious_autorun" }
+    fn version(&self) -> &str { env!("CARGO_PKG_VERSION") }
 
     fn supported_artifacts(&self) -> Vec<Artifact> {
         vec![Artifact::Windows(WindowsArtifacts::Registry(RegistryArtifacts::AutoRuns))]

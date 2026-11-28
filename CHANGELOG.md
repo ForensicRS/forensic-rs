@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `component::{ComponentKind, ComponentRef}`: the versioned identity (kind, id, version) of every
+  component that shapes a run's output, totally ordered and serializable, with
+  `ComponentRef::{of_parser, of_format, of_enricher, of_analyzer, of_sink, of_tool}`.
+  `TriagePipeline::components()`, `ParallelPipeline::components()` and
+  `MountResolver::components()` list what a run used, so an engine can record it in a run manifest
+  (`docs/adr/0004-versioned-component-identity.md`).
+- `docs/adr/`: architecture decision records for AI-directed, reproducible plans (ADR-0001 to
+  ADR-0007).
 - `RegistryExt::expand_key_pattern_paths` and `open_key_path`, with `KeyPath`/`KeySegment`: a
   match keeps every wildcard-matched segment's stored name, so a key whose name decodes lossily is
   reached and reopened (and two whose names decode alike stay two). `expand_key_pattern` is now its
@@ -123,6 +131,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `Analyzer`, `Enricher`, `TriageSink` and `FormatFactory` have a required
+  `fn version(&self) -> &str`, `ParallelPipelineTask` a required `components()`, and
+  `ToolDescriptor` a required `version` field. None has a default: a default would invent the
+  version a reproducible run has to record. Return `env!("CARGO_PKG_VERSION")`.
 - `From<Field> for ForensicValue` is `TryFrom`: a `Field::Array` is refused (`Unsupported`)
   instead of being cut down to its first element, since `ForensicValue` has no list variant.
 - `core.registry_collector` lists a key's values lazily, so one unreadable value is one `Err`

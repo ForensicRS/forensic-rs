@@ -145,6 +145,10 @@ impl UserProfileEnricher {
 }
 
 impl Enricher for UserProfileEnricher {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "user_profile_enricher"
     }
@@ -202,6 +206,10 @@ impl Enricher for UserProfileEnricher {
 struct SuspiciousAutorunAnalyzer;
 
 impl Analyzer for SuspiciousAutorunAnalyzer {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "suspicious_autorun"
     }
@@ -277,6 +285,10 @@ impl ReportSink {
 }
 
 impl TriageSink for ReportSink {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "report_sink"
     }

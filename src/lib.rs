@@ -46,6 +46,7 @@ pub mod bridge;
 pub mod capabilities;
 pub mod catalog;
 pub mod collection;
+pub mod component;
 pub mod context;
 pub mod core;
 pub mod coverage;
@@ -78,6 +79,7 @@ pub mod prelude {
         Os, RegistryValueRef, ResolvedFile, ResolvedKey, ResolvedValue, Separator, SliceCatalog,
         SourceEntry, UnresolvedSource,
     };
+    pub use crate::component::{ComponentKind, ComponentRef};
     pub use crate::core::fs::glob::GlobOutcome;
     pub use crate::core::fs::{
         ChRootFileSystem, ConcatReadAt, ContainerFs, DescentPolicy, MountTable, OverlayFs,

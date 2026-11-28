@@ -92,6 +92,10 @@ fn target_name<'a>(ctx: &'a MountContext<'_>) -> Option<&'a str> {
 }
 
 impl FormatFactory for SplitRawFactory {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &'static str {
         "split-raw"
     }

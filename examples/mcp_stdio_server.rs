@@ -397,6 +397,7 @@ impl CaseSummaryTool {
         Self {
             descriptor: ToolDescriptor {
                 id: "case.summary".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 title: "Case summary".to_string(),
                 description:
                     "Returns an authorized forensic case summary. Demonstrates schema-validated \
@@ -475,6 +476,7 @@ impl LongScanTool {
         Self {
             descriptor: ToolDescriptor {
                 id: "forensic.long_scan".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 title: "Long forensic scan".to_string(),
                 description: "Demonstrates progress reporting and cooperative cancellation. \
                      Accepts an optional 'iterations' parameter (default 10); each iteration \
@@ -622,6 +624,10 @@ fn parse_mini_archive(bytes: &[u8]) -> Option<InMemoryVirtualFileSystem> {
 struct MiniArchiveFactory;
 
 impl FormatFactory for MiniArchiveFactory {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &'static str {
         "mini-archive"
     }

@@ -131,6 +131,9 @@ impl InvocationContext {
 pub struct ToolDescriptor {
     /// Stable identifier used for lookup and external adapter mapping.
     pub id: String,
+    /// The tool's version, normally `env!("CARGO_PKG_VERSION")` of the crate that defines it.
+    /// Recorded with `id` wherever a result must be reproducible (see [`crate::component`]).
+    pub version: String,
     /// Human-readable name suitable for clients.
     pub title: String,
     /// Human-readable description of the tool behavior.
@@ -315,6 +318,7 @@ mod tests {
     fn serde_round_trip_preserves_tool_descriptor_and_result() {
         let descriptor = ToolDescriptor {
             id: "forensics.read_file".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
             title: "Read file".to_string(),
             description: "Reads authorized evidence".to_string(),
             input_schema: ValueSchema::Type(super::super::schema::ValueType::Object),

@@ -389,6 +389,7 @@ mod tests {
     fn pipeline_descriptor() -> ToolDescriptor {
         ToolDescriptor {
             id: "windows.pipeline".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
             title: "Pipeline".to_string(),
             description: "Test pipeline".to_string(),
             input_schema: ValueSchema::Any,

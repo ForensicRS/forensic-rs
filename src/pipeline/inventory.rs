@@ -486,6 +486,10 @@ mod tests {
     struct RecordCollector(Arc<std::sync::Mutex<Vec<ForensicData>>>);
 
     impl TriageSink for RecordCollector {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &str {
             "record_collector"
         }

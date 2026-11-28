@@ -177,6 +177,33 @@ impl TriagePipeline {
         TriagePipelineBuilder::new()
     }
 
+    /// Every parser, enricher, analyzer and sink registered on this pipeline, with its
+    /// version, sorted. An engine records this set in its run manifest so the run can be
+    /// reproduced (see [`crate::component`]). Format factories are not part of the pipeline;
+    /// take them from the [`MountResolver`](crate::core::resolver::MountResolver) that mounted
+    /// the evidence.
+    pub fn components(&self) -> std::collections::BTreeSet<crate::component::ComponentRef> {
+        use crate::component::ComponentRef;
+        let parsers = self
+            .parsers
+            .iter()
+            .map(|p| ComponentRef::of_parser(p.as_ref()));
+        let enrichers = self
+            .enrichers
+            .iter()
+            .map(|e| ComponentRef::of_enricher(e.as_ref()));
+        let analyzers = self
+            .analyzers
+            .iter()
+            .map(|a| ComponentRef::of_analyzer(a.as_ref()));
+        let sinks = self.sinks.iter().map(|s| ComponentRef::of_sink(s.as_ref()));
+        parsers
+            .chain(enrichers)
+            .chain(analyzers)
+            .chain(sinks)
+            .collect()
+    }
+
     /// Execute the pipeline against the given data sources.
     pub fn run(&mut self, sources: &TriageSources) -> ForensicResult<PipelineResult> {
         self.run_with_cancellation(sources, CancellationToken::new())
@@ -363,6 +390,10 @@ mod tests {
     }
 
     impl Enricher for TagEnricher {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &str {
             "tag_enricher"
         }
@@ -393,6 +424,10 @@ mod tests {
     }
 
     impl Analyzer for CountAnalyzer {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &str {
             "count_analyzer"
         }
@@ -697,6 +732,10 @@ mod tests {
             seen: u64,
         }
         impl Analyzer for WinEvtOnlyAnalyzer {
+            fn version(&self) -> &str {
+                env!("CARGO_PKG_VERSION")
+            }
+
             fn name(&self) -> &str {
                 "winevt_only"
             }
@@ -776,6 +815,10 @@ mod tests {
         // an accumulator parameter, not a return value `?` can discard.
         struct PushThenFailAnalyzer;
         impl Analyzer for PushThenFailAnalyzer {
+            fn version(&self) -> &str {
+                env!("CARGO_PKG_VERSION")
+            }
+
             fn name(&self) -> &str {
                 "push_then_fail"
             }
@@ -875,6 +918,10 @@ mod tests {
     }
 
     impl Analyzer for ConfidenceCheckingAnalyzer {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &str {
             "confidence_checking"
         }
@@ -919,6 +966,10 @@ mod tests {
     }
 
     impl Analyzer for NestedPathReadingAnalyzer {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &str {
             "nested_path_reading"
         }
@@ -975,5 +1026,32 @@ mod tests {
         let ctx = TriageContext::new("HOST", "TENANT");
         assert!(ctx.sources().vfs().is_none());
         assert!(ctx.sources().registry().is_none());
+    }
+
+    #[test]
+    fn components_lists_every_registered_component_with_its_version() {
+        use crate::component::{ComponentKind, ComponentRef};
+        let pipeline = TriagePipeline::builder()
+            .parser(Arc::new(
+                mock_parser(Vec::new(), Artifact::from(WindowsEvents::Security)).build(),
+            ))
+            .enricher(Box::new(TagEnricher {
+                tag_key: "k",
+                tag_value: "v",
+            }))
+            .analyzer(Box::new(CountAnalyzer::new(1)))
+            .sink(Box::new(FindingCollector::new()))
+            .build()
+            .unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+        let expected: std::collections::BTreeSet<ComponentRef> = [
+            ComponentRef::new(ComponentKind::Parser, "mock_parser", "0.0.1"),
+            ComponentRef::new(ComponentKind::Enricher, "tag_enricher", version),
+            ComponentRef::new(ComponentKind::Analyzer, "count_analyzer", version),
+            ComponentRef::new(ComponentKind::Sink, "finding_collector", version),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(pipeline.components(), expected);
     }
 }

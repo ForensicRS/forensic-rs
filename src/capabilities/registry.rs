@@ -326,6 +326,7 @@ mod tests {
             Self {
                 descriptor: ToolDescriptor {
                     id: id.to_string(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
                     title: id.to_string(),
                     description: "test tool".to_string(),
                     input_schema: ValueSchema::Any,
@@ -556,6 +557,7 @@ mod tests {
             .register_tool(Arc::new(TestTool {
                 descriptor: ToolDescriptor {
                     id: "validated".to_string(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
                     title: "validated".to_string(),
                     description: "test tool".to_string(),
                     input_schema: ValueSchema::Type(ValueType::Object),

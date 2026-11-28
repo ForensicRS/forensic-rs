@@ -452,6 +452,11 @@ impl<'a> MountContext<'a> {
 pub trait FormatFactory: Send + Sync {
     fn name(&self) -> &'static str;
 
+    /// This component's version, recorded with its name in a run manifest so the run can be
+    /// reproduced. Required, with no default: return the version of the crate that defines
+    /// it, normally `env!("CARGO_PKG_VERSION")`. See [`crate::component`].
+    fn version(&self) -> &str;
+
     /// What kind of [`Mounted`] this factory produces on success. Declared
     /// up front so the resolver can pre-filter candidates by what a
     /// [`crate::traits::forensic::Requirement`] actually needs, without

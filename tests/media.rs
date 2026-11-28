@@ -147,6 +147,10 @@ impl Digest for Fnv {
 /// Claims everything and expands it (the default `HopCost`), reporting only where it is.
 struct ClaimAll;
 impl FormatFactory for ClaimAll {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &'static str {
         "claim-all"
     }

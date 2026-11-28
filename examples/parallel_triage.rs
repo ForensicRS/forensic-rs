@@ -245,6 +245,10 @@ impl ArtifactParserFactory for MockAutorunParser {
 struct TempWriteAnalyzer;
 
 impl Analyzer for TempWriteAnalyzer {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "temp_write_analyzer"
     }
@@ -294,6 +298,10 @@ impl EventGapAnalyzer {
 }
 
 impl Analyzer for EventGapAnalyzer {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "event_gap_analyzer"
     }
@@ -341,6 +349,10 @@ impl Analyzer for EventGapAnalyzer {
 struct SuspiciousAutorunAnalyzer;
 
 impl Analyzer for SuspiciousAutorunAnalyzer {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "suspicious_autorun"
     }
@@ -401,6 +413,10 @@ impl ReportSink {
 }
 
 impl TriageSink for ReportSink {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "report_sink"
     }

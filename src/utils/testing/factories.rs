@@ -55,6 +55,10 @@ impl TestingFormatFactory {
 }
 
 impl FormatFactory for TestingFormatFactory {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &'static str {
         self.name
     }

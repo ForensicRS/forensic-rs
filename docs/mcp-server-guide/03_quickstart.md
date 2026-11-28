@@ -96,6 +96,7 @@ impl CaseSummaryTool {
         Self {
             descriptor: ToolDescriptor {
                 id: "case.summary".into(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 title: "Case Summary".into(),
                 description: "Returns summary information for a forensic case.".into(),
                 input_schema: ValueSchema::object()

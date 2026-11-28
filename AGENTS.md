@@ -28,6 +28,7 @@ Both the Registry and Filesystem domains follow the same four-layer pattern:
 ```
 src/
   lib.rs              — Module declarations + `prelude` with all public re-exports
+  component.rs        — ComponentKind, ComponentRef: versioned identity of every output-shaping component, for run manifests (ADR-0004)
   traits/             — Core abstraction traits (the "interfaces" of the framework)
     vfs.rs            — FileSystem, FileSystemExt, VirtualFile, VMetadata, DirEntry, VFileType, SourceKind, CaseSensitivity
     forensic.rs       — ArtifactParserFactory, ParserDescriptor, ParserRun, ParserOutput, OutputFlow, ArtifactStream, PushDriver, IntoTimeline, IntoActivity, Requirement, Resolution, UnavailableReason, SchemaFingerprint, TargetSpec, KeySpec, ChannelSpec, ArtifactRef
@@ -921,4 +922,5 @@ These changes affect downstream code:
 12. **One provider model**: `ForensicProvider`/`BridgeValue` are gone; implement `capabilities::ResourceProvider`, attach hooks with `HookedProvider`. `CancellationToken` is `core::cancel::CancellationToken`.
 13. **Every parser declares its fields**: `ParserDescriptor::with_fields(FIELDS)`; frnsc-pipeline's readiness bench fails one that doesn't.
 14. **`RegistryError::{KeyNotFound, ValueNotFound}.key` is `Option<PredefinedHive>`**; the constructors take `impl Into<Option<PredefinedHive>>`.
+15. **Every component has a version**: `Analyzer`, `Enricher`, `TriageSink` and `FormatFactory` need `fn version(&self) -> &str { env!("CARGO_PKG_VERSION") }`; `ToolDescriptor` needs `version`; a custom `ParallelPipelineTask` needs `components()`. `TriagePipeline::components()`/`MountResolver::components()` list them for a run manifest (`component.rs`, ADR-0004).
 

@@ -61,6 +61,10 @@ impl TimelineSink {
 }
 
 impl TriageSink for TimelineSink {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "timeline_sink"
     }
@@ -138,6 +142,10 @@ impl FindingCollector {
 }
 
 impl TriageSink for FindingCollector {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "finding_collector"
     }
@@ -230,6 +238,10 @@ impl<W: Write> JsonlTimelineSink<W> {
 
 #[cfg(feature = "serde")]
 impl<W: Write + 'static> TriageSink for JsonlTimelineSink<W> {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "jsonl_timeline_sink"
     }
@@ -318,6 +330,10 @@ impl<W: Write> JsonlFindingSink<W> {
 
 #[cfg(feature = "serde")]
 impl<W: Write + 'static> TriageSink for JsonlFindingSink<W> {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "jsonl_finding_sink"
     }
@@ -453,6 +469,10 @@ struct ProvenanceRecordLine<'a> {
 
 #[cfg(feature = "serde")]
 impl<W: Write + 'static, S: Write + 'static> TriageSink for ProvenanceJsonlSink<W, S> {
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn name(&self) -> &str {
         "provenance_jsonl_sink"
     }

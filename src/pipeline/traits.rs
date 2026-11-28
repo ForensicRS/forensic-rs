@@ -15,6 +15,10 @@ use crate::{
 pub trait Enricher {
     /// Short identifier for this enricher.
     fn name(&self) -> &str;
+    /// This component's version, recorded with its name in a run manifest so the run can be
+    /// reproduced. Required, with no default: return the version of the crate that defines
+    /// it, normally `env!("CARGO_PKG_VERSION")`. See [`crate::component`].
+    fn version(&self) -> &str;
     /// Enrich a single record. May modify both the data and the shared context.
     fn enrich(
         &mut self,
@@ -46,6 +50,10 @@ pub trait Enricher {
 pub trait Analyzer {
     /// Short identifier for this analyzer.
     fn name(&self) -> &str;
+    /// This component's version, recorded with its name in a run manifest so the run can be
+    /// reproduced. Required, with no default: return the version of the crate that defines
+    /// it, normally `env!("CARGO_PKG_VERSION")`. See [`crate::component`].
+    fn version(&self) -> &str;
     /// The artifact types this analyzer is interested in.
     /// Return an empty vec (default) to receive all records regardless of artifact type.
     fn supported_artifacts(&self) -> Vec<Artifact> {
@@ -77,6 +85,10 @@ pub trait Analyzer {
 pub trait TriageSink {
     /// Short identifier for this sink.
     fn name(&self) -> &str;
+    /// This component's version, recorded with its name in a run manifest so the run can be
+    /// reproduced. Required, with no default: return the version of the crate that defines
+    /// it, normally `env!("CARGO_PKG_VERSION")`. See [`crate::component`].
+    fn version(&self) -> &str;
     /// Called for each processed `ForensicData` record.
     fn on_data(&mut self, data: &ForensicData) -> ForensicResult<()>;
     /// Called for each `Finding` produced by analyzers.
