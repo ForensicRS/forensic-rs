@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `inventory::{Inventory, InventoryWriter, InventoryEntry, EntryKind, MemoryInventory,
+  InventoryBuilder, InventoryStats, hash_entry}`: a source's filesystem listed once, entry by
+  entry, in walk order, with each file's probed format; content hashed on demand, not during the
+  walk. `MountResolver::probe` names the factory that would win a file without mounting it
+  (ADR-0008).
 - `TriageContext::with_provenance_store`: run with a store over another backend.
 - `BlockCache::invalidate` (for append-only files whose last block grows), `Serialize`/
   `Deserialize` on `StoredRecord`/`StoredDerivation`, and `ProvenanceJsonlSink` refusing to write a

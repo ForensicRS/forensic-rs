@@ -1,0 +1,335 @@
+//! The inventory: every entry of a source's filesystem, listed once, as a stream.
+//!
+//! Without it, every parser walks the whole filesystem to find its files and keeps its own
+//! list: N walks of a disk image and N lists in memory. The inventory is written once per
+//! source by [`InventoryBuilder`], entry by entry, into an [`InventoryWriter`]; parsers then
+//! locate their artifacts with one pass over it (`ParseContext::locate_artifact_files` uses it
+//! when [`TriageSources`](crate::pipeline::sources::TriageSources) carries one). See ADR-0008.
+//!
+//! - **Order:** walk order over sorted directory listings, so the same evidence gives the
+//!   same inventory, entry for entry.
+//! - **Format:** each file's winning format factory and score, from a header probe
+//!   ([`MountResolver::probe`]), never a mount.
+//! - **No content hashes.** Hashing every byte of a disk image just to list it is the wrong
+//!   default: [`hash_entry`] hashes one entry when it becomes a task input.
+//! - **Storage** is the caller's: [`MemoryInventory`] for tests and small sources; a
+//!   file-backed [`Inventory`] (downstream) keeps a large one off the heap.
+
+use std::sync::Arc;
+
+use crate::core::cancel::CancellationToken;
+use crate::core::fs::walk::WalkOptions;
+use crate::core::locator::{EvidenceLocator, LocatorSegment};
+use crate::core::path::{FPath, FPathBuf};
+use crate::core::resolver::MountResolver;
+use crate::err::ForensicResult;
+use crate::traits::digest::{ContentAddress, Digest};
+use crate::traits::vfs::{FileSystem, FileSystemExt, VFileType};
+
+/// What kind of entry an [`InventoryEntry`] is.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Directory,
+    Symlink,
+}
+
+impl From<VFileType> for EntryKind {
+    fn from(file_type: VFileType) -> Self {
+        match file_type {
+            VFileType::Directory => EntryKind::Directory,
+            VFileType::Symlink => EntryKind::Symlink,
+            _ => EntryKind::File,
+        }
+    }
+}
+
+/// One entry of a source's filesystem.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq)]
+pub struct InventoryEntry {
+    /// The path inside the source's filesystem, as its walk reports it.
+    pub path: String,
+    pub kind: EntryKind,
+    /// Size in bytes, when the backend reports it.
+    pub size: Option<u64>,
+    /// `FileAttributes` bits (`CONTAINER`, `VOLUME`, ...).
+    pub attributes: u32,
+    /// The format factory that claims the file (by name), when it was probed and one does.
+    pub format: Option<String>,
+    /// How strongly: `Weak`, `Strong` or `Exact`.
+    pub format_score: Option<String>,
+}
+
+impl InventoryEntry {
+    pub fn path(&self) -> &FPath {
+        FPath::new(&self.path)
+    }
+
+    /// The entry's locator inside its source.
+    pub fn locator(&self) -> EvidenceLocator {
+        EvidenceLocator::root().push(LocatorSegment::Path(FPathBuf::from(self.path.clone())))
+    }
+}
+
+/// A source's inventory, read back entry by entry in the order it was written.
+pub trait Inventory: Send + Sync {
+    fn entries(&self) -> Box<dyn Iterator<Item = ForensicResult<InventoryEntry>> + '_>;
+    /// Number of entries.
+    fn len(&self) -> u64;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Where an [`InventoryBuilder`] writes entries, one at a time.
+pub trait InventoryWriter {
+    fn write(&mut self, entry: &InventoryEntry) -> ForensicResult<()>;
+    /// Called once after the last entry.
+    fn finish(&mut self) -> ForensicResult<()> {
+        Ok(())
+    }
+}
+
+/// An inventory in a `Vec`: for tests and small sources. A large source belongs in a
+/// file-backed [`Inventory`] (ADR-0008).
+#[derive(Debug, Default, Clone)]
+pub struct MemoryInventory {
+    entries: Vec<InventoryEntry>,
+}
+
+impl MemoryInventory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Inventory for MemoryInventory {
+    fn entries(&self) -> Box<dyn Iterator<Item = ForensicResult<InventoryEntry>> + '_> {
+        Box::new(self.entries.iter().cloned().map(Ok))
+    }
+
+    fn len(&self) -> u64 {
+        self.entries.len() as u64
+    }
+}
+
+impl InventoryWriter for MemoryInventory {
+    fn write(&mut self, entry: &InventoryEntry) -> ForensicResult<()> {
+        self.entries.push(entry.clone());
+        Ok(())
+    }
+}
+
+/// What a build saw.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct InventoryStats {
+    pub files: u64,
+    pub directories: u64,
+    pub symlinks: u64,
+    /// Files a format factory claimed.
+    pub probed: u64,
+    /// Entries or subtrees that could not be read; the walk went on past them.
+    pub errors: u64,
+}
+
+/// Walks a source's filesystem once and writes its inventory as it goes: memory stays
+/// constant whatever the number of entries.
+pub struct InventoryBuilder<'a> {
+    resolver: Option<&'a MountResolver>,
+    cancellation: CancellationToken,
+    descend_into_containers: bool,
+}
+
+impl<'a> InventoryBuilder<'a> {
+    pub fn new() -> Self {
+        Self {
+            resolver: None,
+            cancellation: CancellationToken::new(),
+            descend_into_containers: false,
+        }
+    }
+
+    /// Records each file's format, probed with `resolver`'s factories.
+    #[must_use]
+    pub fn probe_with(mut self, resolver: &'a MountResolver) -> Self {
+        self.resolver = Some(resolver);
+        self
+    }
+
+    #[must_use]
+    pub fn cancellation(mut self, cancellation: CancellationToken) -> Self {
+        self.cancellation = cancellation;
+        self
+    }
+
+    /// Lists the members of containers (files a `ContainerFs` flags) too.
+    #[must_use]
+    pub fn descend_into_containers(mut self, descend: bool) -> Self {
+        self.descend_into_containers = descend;
+        self
+    }
+
+    /// Writes every entry of `vfs` into `writer`, in walk order, then calls `finish`.
+    pub fn build(
+        &self,
+        vfs: &Arc<dyn FileSystem>,
+        writer: &mut dyn InventoryWriter,
+    ) -> ForensicResult<InventoryStats> {
+        let mut stats = InventoryStats::default();
+        let opts =
+            WalkOptions::default().with_descend_into_containers(self.descend_into_containers);
+        for item in vfs.walk(FPath::new(""), &opts) {
+            if self.cancellation.is_cancelled() {
+                return Err(crate::err::ForensicError::cancelled("InventoryBuilder"));
+            }
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(_) => {
+                    stats.errors += 1;
+                    continue;
+                }
+            };
+            let metadata = match entry.metadata.clone() {
+                Some(metadata) => Some(metadata),
+                None => vfs.metadata(&entry.path).ok(),
+            };
+            let kind = EntryKind::from(entry.file_type);
+            match kind {
+                EntryKind::File => stats.files += 1,
+                EntryKind::Directory => stats.directories += 1,
+                EntryKind::Symlink => stats.symlinks += 1,
+            }
+            let mut record = InventoryEntry {
+                path: entry.path.as_str().to_string(),
+                kind,
+                size: metadata.as_ref().map(|m| m.size),
+                attributes: metadata.as_ref().map_or(0, |m| m.attributes.bits()),
+                format: None,
+                format_score: None,
+            };
+            if kind == EntryKind::File
+                && let Some(resolver) = self.resolver
+            {
+                match self.probe(resolver, vfs, &record) {
+                    Ok(Some((name, score))) => {
+                        stats.probed += 1;
+                        record.format = Some(name.to_string());
+                        record.format_score = Some(format!("{score:?}"));
+                    }
+                    Ok(None) => {}
+                    Err(_) => stats.errors += 1,
+                }
+            }
+            writer.write(&record)?;
+        }
+        writer.finish()?;
+        Ok(stats)
+    }
+
+    fn probe(
+        &self,
+        resolver: &MountResolver,
+        vfs: &Arc<dyn FileSystem>,
+        entry: &InventoryEntry,
+    ) -> ForensicResult<Option<(&'static str, crate::traits::format::ProbeScore)>> {
+        let mut file = vfs.open(entry.path())?;
+        resolver.probe(vfs, &entry.locator(), file.as_mut(), &self.cancellation)
+    }
+}
+
+impl Default for InventoryBuilder<'_> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The content address of one inventory entry, streamed through `digest` in 64 KiB reads.
+/// Called when a file becomes a task input, not for every entry (ADR-0008).
+pub fn hash_entry(
+    vfs: &dyn FileSystem,
+    entry: &InventoryEntry,
+    mut digest: Box<dyn Digest>,
+) -> ForensicResult<ContentAddress> {
+    use std::io::Read;
+    let mut file = vfs.open(entry.path())?;
+    let mut buf = vec![0u8; 64 << 10];
+    loop {
+        let n = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        digest.update(&buf[..n]);
+    }
+    Ok(digest.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::testing::InMemoryVirtualFileSystem;
+
+    fn fs() -> Arc<dyn FileSystem> {
+        Arc::new(
+            InMemoryVirtualFileSystem::new()
+                .with_file(
+                    "Windows/System32/winevt/Logs/Security.evtx",
+                    b"ElfFile\0".to_vec(),
+                )
+                .with_file("Windows/notes.txt", b"text".to_vec())
+                .with_file("Users/alice/NTUSER.DAT", b"regf".to_vec()),
+        )
+    }
+
+    #[test]
+    fn lists_every_entry_once_in_a_stable_order() {
+        let (mut a, mut b) = (MemoryInventory::new(), MemoryInventory::new());
+        let stats = InventoryBuilder::new().build(&fs(), &mut a).unwrap();
+        InventoryBuilder::new().build(&fs(), &mut b).unwrap();
+        assert_eq!(stats.files, 3);
+        let paths: Vec<String> = a.entries().map(|e| e.unwrap().path).collect();
+        let again: Vec<String> = b.entries().map(|e| e.unwrap().path).collect();
+        assert_eq!(paths, again);
+        let unique: std::collections::BTreeSet<&String> = paths.iter().collect();
+        assert_eq!(unique.len(), paths.len());
+        assert!(paths.iter().any(|p| p.ends_with("Security.evtx")));
+        let txt = a
+            .entries()
+            .map(Result::unwrap)
+            .find(|e| e.path.ends_with("notes.txt"))
+            .unwrap();
+        assert_eq!((txt.kind, txt.size), (EntryKind::File, Some(4)));
+    }
+
+    #[test]
+    fn hashes_an_entry_on_demand() {
+        struct Sum(u64);
+        impl Digest for Sum {
+            fn algorithm(&self) -> crate::traits::digest::DigestAlgorithm {
+                crate::traits::digest::DigestAlgorithm::Other("sum")
+            }
+            fn update(&mut self, bytes: &[u8]) {
+                self.0 += bytes.iter().map(|b| u64::from(*b)).sum::<u64>();
+            }
+            fn finish(self: Box<Self>) -> ContentAddress {
+                ContentAddress::new(self.algorithm(), self.0.to_le_bytes().to_vec())
+            }
+        }
+        let mut inventory = MemoryInventory::new();
+        InventoryBuilder::new()
+            .build(&fs(), &mut inventory)
+            .unwrap();
+        let entry = inventory
+            .entries()
+            .map(Result::unwrap)
+            .find(|e| e.path.ends_with("notes.txt"))
+            .unwrap();
+        let address = hash_entry(fs().as_ref(), &entry, Box::new(Sum(0))).unwrap();
+        let expected: u64 = b"text".iter().map(|b| u64::from(*b)).sum();
+        assert_eq!(address.bytes.as_ref(), expected.to_le_bytes());
+    }
+}

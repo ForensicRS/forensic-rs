@@ -155,6 +155,67 @@ impl ResidentCache {
 }
 
 impl MountResolver {
+    /// The factory that would win `file`, by the same deterministic tie-break as
+    /// [`resolve`](Self::resolve): highest score, then smallest name. `None` when every factory
+    /// says [`ProbeScore::No`].
+    fn best_factory<'f>(
+        &'f self,
+        file: &mut dyn VirtualFile,
+        ctx: &MountContext<'_>,
+        want: Option<MountKind>,
+    ) -> ForensicResult<Option<(ProbeScore, &'f Arc<dyn FormatFactory>)>> {
+        let mut best: Option<(ProbeScore, &Arc<dyn FormatFactory>)> = None;
+        for factory in &self.factories {
+            if let Some(want) = want
+                && factory.yields() != want
+            {
+                continue;
+            }
+            let score = factory.probe(file, ctx)?;
+            if score == ProbeScore::No {
+                continue;
+            }
+            let better = match &best {
+                None => true,
+                Some((best_score, best_factory)) => {
+                    score > *best_score
+                        || (score == *best_score && factory.name() < best_factory.name())
+                }
+            };
+            if better {
+                best = Some((score, factory));
+            }
+        }
+        Ok(best)
+    }
+
+    /// Which factory claims `file` and how strongly, without mounting it: a header sniff by
+    /// every factory, nothing cached, no budget charged. What an inventory records as a file's
+    /// format.
+    pub fn probe(
+        &self,
+        fs: &Arc<dyn FileSystem>,
+        locator: &EvidenceLocator,
+        file: &mut dyn VirtualFile,
+        cancellation: &crate::core::cancel::CancellationToken,
+    ) -> ForensicResult<Option<(&'static str, ProbeScore)>> {
+        if cancellation.is_cancelled() {
+            return Err(ForensicError::cancelled("MountResolver"));
+        }
+        let ctx = MountContext::new(
+            fs,
+            locator,
+            &self.limits,
+            locator.depth(),
+            self.spill.as_ref(),
+            None,
+            cancellation,
+        );
+        Ok(self
+            .best_factory(file, &ctx, None)?
+            .map(|(score, factory)| (factory.name(), score)))
+    }
+
     /// Every registered format factory with its version, sorted. An engine records these in
     /// its run manifest next to the pipeline's components (see [`crate::component`]): they
     /// decide how the evidence was mounted.
@@ -311,28 +372,7 @@ impl MountResolver {
         // mount does with the bytes (`HopCost`), not merely on how many bytes there are.
         // Probing is a header sniff, so running it before the budget checks costs nothing a
         // refused hop would have saved.
-        let mut best: Option<(ProbeScore, &Arc<dyn FormatFactory>)> = None;
-        for factory in &self.factories {
-            if let Some(want) = want
-                && factory.yields() != want
-            {
-                continue;
-            }
-            let score = factory.probe(working_file.as_mut(), &ctx)?;
-            if score == ProbeScore::No {
-                continue;
-            }
-            let better = match &best {
-                None => true,
-                Some((best_score, best_factory)) => {
-                    score > *best_score
-                        || (score == *best_score && factory.name() < best_factory.name())
-                }
-            };
-            if better {
-                best = Some((score, factory));
-            }
-        }
+        let best = self.best_factory(working_file.as_mut(), &ctx, want)?;
 
         let Some((_, factory)) = best else {
             return Err(ForensicError::other(

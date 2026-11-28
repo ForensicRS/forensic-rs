@@ -58,6 +58,7 @@ pub mod evidence;
 pub mod fact_store;
 pub mod field;
 pub mod host_profile;
+pub mod inventory;
 pub mod investigation;
 pub mod logging;
 pub mod memory;
