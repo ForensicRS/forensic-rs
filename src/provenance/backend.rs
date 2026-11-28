@@ -17,6 +17,7 @@ use super::model::{Acquisition, MergeReason, Recovery, SourceKey};
 use crate::err::ForensicResult;
 
 /// What a stored record derives from, by raw record index.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoredDerivation {
     None,
@@ -25,7 +26,9 @@ pub enum StoredDerivation {
 }
 
 /// One provenance record as a backend stores it: its source by raw source index, how it was
-/// acquired and recovered, and what it derives from.
+/// acquired and recovered, and what it derives from. Serializable (with the `serde` feature)
+/// so a file-backed backend can store it in a form that survives new enum variants.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredRecord {
     pub source: u32,

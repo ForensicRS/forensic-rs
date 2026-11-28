@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `BlockCache::invalidate` (for append-only files whose last block grows), `Serialize`/
+  `Deserialize` on `StoredRecord`/`StoredDerivation`, and `ProvenanceJsonlSink` refusing to write a
+  side table when the store's backend reports a storage error.
 - `core::cache::{BlockCache, CachedReadAt}`: a shared, byte-bounded LRU of fixed-size blocks
   over any `ReadAt`, with deterministic (counter-based) eviction, and
   `Limits::max_read_cache_bytes` (64 MiB) for its budget. The file-access cache parsers and

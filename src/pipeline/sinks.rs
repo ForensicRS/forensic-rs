@@ -499,6 +499,9 @@ impl<W: Write + 'static, S: Write + 'static> TriageSink for ProvenanceJsonlSink<
     }
 
     fn finalize(&mut self) -> ForensicResult<()> {
+        // A backend that failed to store an entry has lost provenance some record lines
+        // point to: refuse to write a side table that looks complete.
+        self.store.health()?;
         // Streamed from the store, not built as a table first (ADR-0008). Unlike a single
         // dropped record, a missing side table makes every record line unreadable, so this
         // one is an error, not a counter.

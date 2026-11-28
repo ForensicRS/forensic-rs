@@ -114,6 +114,17 @@ impl BlockCache {
         id
     }
 
+    /// Drops block `block` of file `file`, if held. For a file that grows (an append-only
+    /// store): its last block was cached short, and must be re-read once more bytes are
+    /// written into it.
+    pub fn invalidate(&self, file: u64, block: u64) {
+        let mut state = self.lock();
+        if let Some((data, last)) = state.blocks.remove(&(file, block)) {
+            state.recency.remove(&last);
+            state.resident -= data.len() as u64;
+        }
+    }
+
     /// The block `block` of file `file`, loading it with `load` on a miss.
     pub fn get_or_load(
         &self,
@@ -348,6 +359,18 @@ mod tests {
         let mut buf = [0u8; 4];
         file.read_exact_at(0, &mut buf).unwrap();
         assert_eq!(cache.resident_bytes(), 0);
+    }
+
+    #[test]
+    fn an_invalidated_block_is_read_again() {
+        let cache = BlockCache::new(1 << 20, 64);
+        let file = CachedReadAt::new(Counting::new(1_000), Arc::clone(&cache));
+        let mut buf = [0u8; 4];
+        file.read_exact_at(0, &mut buf).unwrap();
+        cache.invalidate(0, 0);
+        assert_eq!(cache.resident_bytes(), 0);
+        file.read_exact_at(0, &mut buf).unwrap();
+        assert_eq!(cache.stats(), (0, 2));
     }
 
     #[test]
