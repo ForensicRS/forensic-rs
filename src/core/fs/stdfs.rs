@@ -176,23 +176,35 @@ impl FileSystem for StdVirtualFS {
         &self,
         path: &FPath,
     ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<DirEntry>> + '_>> {
+        // `std::fs::read_dir` yields entries in whatever order the host filesystem keeps them,
+        // which differs between machines and filesystems for the same files. Sort by path so a
+        // walk over a folder of evidence is a function of the evidence alone
+        // (docs/adr/0005-determinism-contract.md). Entries that fail to read keep their relative
+        // order, after the sorted ones.
         let iter = std::fs::read_dir(path.to_std_path())?;
-        Ok(Box::new(iter.map(|entry| {
-            let entry = entry?;
-            let file_type = entry.file_type()?;
-            let file_type = if file_type.is_dir() {
-                VFileType::Directory
-            } else if file_type.is_symlink() {
-                VFileType::Symlink
-            } else {
-                VFileType::File
-            };
-            Ok(DirEntry {
-                path: FPathBuf::from(entry.path().to_string_lossy().into_owned()),
-                file_type,
-                metadata: None,
+        let (mut entries, errors): (Vec<_>, Vec<_>) = iter
+            .map(|entry| {
+                let entry = entry?;
+                let file_type = entry.file_type()?;
+                let file_type = if file_type.is_dir() {
+                    VFileType::Directory
+                } else if file_type.is_symlink() {
+                    VFileType::Symlink
+                } else {
+                    VFileType::File
+                };
+                Ok(DirEntry {
+                    path: FPathBuf::from(entry.path().to_string_lossy().into_owned()),
+                    file_type,
+                    metadata: None,
+                })
             })
-        })))
+            .partition(|entry: &ForensicResult<DirEntry>| entry.is_ok());
+        entries.sort_by(|a, b| match (a, b) {
+            (Ok(a), Ok(b)) => a.path.as_str().cmp(b.path.as_str()),
+            _ => std::cmp::Ordering::Equal,
+        });
+        Ok(Box::new(entries.into_iter().chain(errors)))
     }
 
     fn source(&self) -> SourceKind {
@@ -207,6 +219,30 @@ mod tst {
     use crate::core::fs::StdVirtualFS;
 
     const CONTENT: &str = "File_Content_Of_VFS";
+
+    #[test]
+    fn read_dir_lists_entries_sorted_by_path() {
+        use crate::core::path::FPath;
+        use crate::traits::vfs::FileSystem;
+
+        let dir =
+            std::env::temp_dir().join(format!("forensic_rs_stdfs_sorted_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Created out of order, so a listing in creation order would not be sorted.
+        for name in ["c.evtx", "a.evtx", "B.evtx", "b.evtx"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        std::fs::create_dir(dir.join("0sub")).unwrap();
+
+        let dir_str = dir.to_string_lossy().into_owned();
+        let names: Vec<String> = FileSystem::read_dir(&StdVirtualFS::new(), FPath::new(&dir_str))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().unwrap().to_string())
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names, ["0sub", "B.evtx", "a.evtx", "b.evtx", "c.evtx"]);
+    }
 
     #[test]
     fn new_filesystem_trait_reads_the_same_file() {

@@ -923,4 +923,5 @@ These changes affect downstream code:
 13. **Every parser declares its fields**: `ParserDescriptor::with_fields(FIELDS)`; frnsc-pipeline's readiness bench fails one that doesn't.
 14. **`RegistryError::{KeyNotFound, ValueNotFound}.key` is `Option<PredefinedHive>`**; the constructors take `impl Into<Option<PredefinedHive>>`.
 15. **Every component has a version**: `Analyzer`, `Enricher`, `TriageSink` and `FormatFactory` need `fn version(&self) -> &str { env!("CARGO_PKG_VERSION") }`; `ToolDescriptor` needs `version`; a custom `ParallelPipelineTask` needs `components()`. `TriagePipeline::components()`/`MountResolver::components()` list them for a run manifest (`component.rs`, ADR-0004).
+16. **`StdVirtualFS::read_dir` is sorted by path**: a caller that relied on host order gets a stable one; every `FileSystem::read_dir` should return a stable, evidence-only order (ADR-0005).
 

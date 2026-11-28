@@ -302,6 +302,12 @@ impl DirEntry {
 pub trait FileSystem: Send + Sync {
     fn open(&self, path: &FPath) -> ForensicResult<Box<dyn VirtualFile>>;
     fn metadata(&self, path: &FPath) -> ForensicResult<VMetadata>;
+    /// The entries of the directory at `path`.
+    ///
+    /// Return them in a stable order that depends only on the evidence, normally sorted by
+    /// path, never in host or hash-map order: walks, inventories and every parser that discovers
+    /// files through this listing inherit its order, and reproducible output depends on it
+    /// (docs/adr/0005-determinism-contract.md).
     fn read_dir(
         &self,
         path: &FPath,

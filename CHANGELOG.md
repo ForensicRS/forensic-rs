@@ -135,6 +135,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fn version(&self) -> &str`, `ParallelPipelineTask` a required `components()`, and
   `ToolDescriptor` a required `version` field. None has a default: a default would invent the
   version a reproducible run has to record. Return `env!("CARGO_PKG_VERSION")`.
+- `StdVirtualFS::read_dir` lists entries sorted by path instead of in host filesystem order, so a
+  walk over a folder of loose evidence gives the same order on every machine. `FileSystem::read_dir`
+  documents that contract (`docs/adr/0005-determinism-contract.md`).
 - `From<Field> for ForensicValue` is `TryFrom`: a `Field::Array` is refused (`Unsupported`)
   instead of being cut down to its first element, since `ForensicValue` has no list variant.
 - `core.registry_collector` lists a key's values lazily, so one unreadable value is one `Err`
