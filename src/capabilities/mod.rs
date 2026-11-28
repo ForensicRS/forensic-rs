@@ -36,7 +36,9 @@ pub use resources::{
     HOOK_PROBE_LEN, Page, PageRequest, ResourceContent, ResourceEntry, ResourceId, ResourceKind,
     ResourceMetadata, ResourceProvider, ResourceProviderDescriptor,
 };
-pub use schema::{ObjectSchema, ValueSchema, ValueType};
+#[cfg(feature = "serde")]
+pub use schema::BytesEncoding;
+pub use schema::{Constrained, ObjectSchema, ValueSchema, ValueType};
 pub use source_guards::{
     AuthorizedEventLogReader, AuthorizedForensicDb, AuthorizedRegistryReader,
     AuthorizedVirtualFileSystem,

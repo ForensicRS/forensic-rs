@@ -244,78 +244,6 @@ fn capability_value_to_json(val: &CapabilityValue) -> serde_json::Value {
     }
 }
 
-fn schema_to_json(schema: &ValueSchema) -> serde_json::Value {
-    let raw = serde_json::to_value(schema).expect("schema serializes");
-    convert_schema(raw)
-}
-
-fn convert_schema(raw: serde_json::Value) -> serde_json::Value {
-    use serde_json::json;
-    match raw {
-        serde_json::Value::String(_) => json!({}),
-        serde_json::Value::Object(o) => {
-            let (tag, inner) = o.into_iter().next().unwrap();
-            match tag.as_str() {
-                "Type" => {
-                    let vt = inner.as_str().unwrap();
-                    let typ = match vt {
-                        "Null" => "null",
-                        "Boolean" => "boolean",
-                        "Integer" => "integer",
-                        "Number" => "number",
-                        "Text" => "string",
-                        "Bytes" => {
-                            return json!({ "type": "string", "contentEncoding": "base64" });
-                        }
-                        "Timestamp" => {
-                            return json!({ "type": "string", "format": "date-time" });
-                        }
-                        "Array" => "array",
-                        "Object" => "object",
-                        _ => "string",
-                    };
-                    json!({ "type": typ })
-                }
-                "Array" => {
-                    let items = inner.get("items").cloned().unwrap_or(json!({}));
-                    json!({ "type": "array", "items": convert_schema(items) })
-                }
-                "Object" => {
-                    let raw_props = inner.get("properties").cloned().unwrap_or(json!({}));
-                    let required = inner
-                        .get("required")
-                        .and_then(|r| r.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|v| v.as_str().map(String::from))
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    let additional = inner
-                        .get("allow_additional_properties")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-
-                    let mut props = serde_json::Map::new();
-                    if let serde_json::Value::Object(obj_props) = raw_props {
-                        for (k, v) in obj_props {
-                            props.insert(k, convert_schema(v));
-                        }
-                    }
-                    json!({
-                        "type": "object",
-                        "properties": serde_json::Value::Object(props),
-                        "required": required,
-                        "additionalProperties": additional
-                    })
-                }
-                _ => json!({}),
-            }
-        }
-        _ => json!({}),
-    }
-}
-
 fn tool_result_to_mcp_content(result: &ToolResult) -> Vec<serde_json::Value> {
     result
         .content
@@ -800,7 +728,7 @@ fn request_key(id: &serde_json::Value) -> String {
 }
 
 fn tool_to_mcp(tool: &ToolDescriptor) -> serde_json::Value {
-    let input_schema = schema_to_json(&tool.input_schema);
+    let input_schema = tool.input_schema.to_json_schema(BytesEncoding::Base64);
     let mut obj = serde_json::json!({
         "name": tool.id,
         "title": tool.title,
@@ -813,7 +741,7 @@ fn tool_to_mcp(tool: &ToolDescriptor) -> serde_json::Value {
         }
     });
     if let Some(output) = &tool.output_schema {
-        obj["outputSchema"] = schema_to_json(output);
+        obj["outputSchema"] = output.to_json_schema(BytesEncoding::Base64);
     }
     obj
 }

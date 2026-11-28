@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ValueSchema::Constrained` with `Constrained { description, default, allowed, minimum, maximum }`,
+  built with `ValueSchema::{description, default_value, one_of, minimum, maximum}`: a tool's
+  parameters say what they mean, what they default to, and which values and ranges they accept.
+  `validate()` enforces the allowed set (integers by value) and inclusive numeric bounds (exact for
+  integers) with the same path-located errors. `ObjectSchema::{properties, required_properties,
+  allows_additional_properties}` read an object schema without going through serde.
+- `ValueSchema::to_json_schema(BytesEncoding)` (`serde` feature): the JSON Schema a protocol adapter
+  publishes, moved out of `examples/mcp_stdio_server.rs` so every MCP server and a plan validator
+  share one rendering (`docs/adr/0003-one-schema-model.md`). The adapter names its bytes encoding.
 - `component::{ComponentKind, ComponentRef}`: the versioned identity (kind, id, version) of every
   component that shapes a run's output, totally ordered and serializable, with
   `ComponentRef::{of_parser, of_format, of_enricher, of_analyzer, of_sink, of_tool}`.
