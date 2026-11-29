@@ -57,7 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/adr/`: architecture decision records for AI-directed, reproducible plans (ADR-0001 to
   ADR-0008). ADR-0006 (plans and locks) is accepted as built in frnsc-pipeline: definition
   selectors, a lock with every input's sha256 and companions, and locked runs that read only the
-  locked files; its limits and deferred work are listed in the record.
+  locked files; its limits and deferred work are listed in the record. ADR-0007 (sealing) is
+  accepted as built in the new frnsc-plan crate: canonical JSON (a strict RFC 8785 subset),
+  Ed25519 examiner keys, DSSE seals of a locked run, and verification without AI or network.
+  forensic-rs itself still holds no crypto.
 - `RegistryExt::expand_key_pattern_paths` and `open_key_path`, with `KeyPath`/`KeySegment`: a
   match keeps every wildcard-matched segment's stored name, so a key whose name decodes lossily is
   reached and reopened (and two whose names decode alike stay two). `expand_key_pattern` is now its

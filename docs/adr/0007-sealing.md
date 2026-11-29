@@ -1,36 +1,104 @@
 # ADR-0007: Sealing plans and results outside core
 
-- **Status:** proposed
-- **Date:** 2026-11-28
+- **Status:** accepted
+- **Date:** 2026-11-28, revised and accepted 2026-11-29
 
 ## Context
 A reproducible result is only useful as evidence if nobody can change the
-plan, the lock or the results after the fact without it showing. forensic-rs
-has no signature or hash implementation and no canonical serialization, and
-keeps it that way (ADR-0002).
+plan, the lock or the results afterwards without it showing, and if anyone
+can check that without the AI that proposed the plan. forensic-rs has no
+signature or hash implementation and no canonical serialization, and keeps it
+that way (ADR-0002).
 
-## Decision (proposed)
-- **What is sealed:**
-  - the plan;
-  - its lock (ADR-0006);
-  - the results manifest: component set, input hashes, and the sha256 of
-    every output file.
-- **For an AI-proposed plan,** the model identifier and the prompt or prompt
-  hash that produced it are sealed too.
-- **Canonical form:** JSON with sorted keys, no insignificant whitespace, and
-  fixed number and string encodings (RFC 8785 JCS or a stricter subset).
-  The types serialize through `BTreeMap`s and fixed-order structs, so they are
-  already close to it.
-- **Hash:** sha256, through the existing `Digest`/`ContentAddress` contract.
-- **Signature:** Ed25519 over the canonical bytes, by the examiner's key.
-- **Location:** all of it lives in `frnsc-plan`; forensic-rs holds no crypto.
-- **Verification:** `plan verify` re-runs the locked plan, compares output
-  hashes, and checks signatures. It needs no AI and no network.
+By the time of this decision a locked run (ADR-0006) already reproduces byte
+for byte. Its manifest names the plan digest, the lock's sha256 and the sha256
+of every output.
+
+## Decision
+Sealing lives in a new crate, **frnsc-plan**, the start of the engine crate
+ADR-0002 planned. It depends on no forensic parser or format: checking a seal
+does not need the engine that produced it. frnsc-pipeline wires it in as
+`plan keygen | seal | cosign | verify`. forensic-rs holds no crypto.
+
+- **Canonical form: a strict subset of RFC 8785 (JCS).**
+  - No whitespace.
+  - Members are sorted by UTF-16 code units.
+  - Strings use JCS escaping.
+  - Numbers are **integers only**, up to `2^53 - 1` in magnitude. Floats and
+    larger integers are refused, so no verifier needs ECMAScript number
+    formatting. Within the subset the bytes are exactly JCS's.
+- **Digests are sha256, written `sha256:<hex>`.**
+  - A plan's digest is computed over its canonical JSON, so any program can
+    recompute it from the plan file alone. This amends ADR-0006, which used
+    serde's compact output; `analyzers` became a required plan field so the
+    file and its parsed form never differ.
+  - Locks and manifests are digested as the files they are.
+- **What is sealed: a statement.** It holds:
+  - `seal_version`;
+  - the plan digest;
+  - the lock's sha256;
+  - the run manifest's sha256 (which holds every output's sha256);
+  - the engine (tool, version, sha256 of its `Cargo.lock`);
+  - `proposer`: `human`, or `ai` with the model id and the **sha256 of the
+    prompt**. The prompt may hold case data; whoever keeps it can show it
+    matches;
+  - `after`: optional, the sha256 of an earlier seal. The iterative AI loop
+    becomes a chain of seals.
+
+  The statement carries **no time**: the same run, proposer and key give the
+  same seal bytes.
+- **Envelope: DSSE v1** (in-toto / sigstore), payload type
+  `application/vnd.forensic-rs.seal+json`.
+  - Each signature is Ed25519 over the pre-authentication encoding, so the
+    payload type is signed too.
+  - Several signatures are allowed (an examiner, then a reviewer's co-signature),
+    kept sorted by key id.
+  - The envelope is written as canonical JSON.
+- **Keys: Ed25519 (ed25519-dalek, pure Rust).**
+  - Each key is two files: the 32-byte seed as hex (mode 0600 on Unix, never
+    overwritten) and the public key as hex.
+  - A key id is the sha256 of the public key.
+  - A verifier names the keys it trusts (`--trust`).
+- **Sealing refuses a run that does not hold together:**
+  - the plan file's digest must equal the lock's;
+  - the manifest must name that plan and that lock, and say it is reproducible;
+  - every output must hash as the manifest says, with no extra file.
+
+  Co-signing checks the same, plus that the seal names exactly these files.
+- **Verification needs no AI and no network.** It reports each check by name:
+  1. `envelope`;
+  2. `signatures`: every signature by a trusted key verifies, and at least one
+     does;
+  3. `digests`: the files and the engine are the sealed ones;
+  4. `chain`;
+  5. `outputs`;
+  6. with the evidence, `rerun`: frnsc-pipeline re-runs the lock and requires
+     the sealed manifest byte for byte. That also re-checks the inventory and
+     every input hash against the lock.
 
 ## Consequences
-- Key management (examiner keys, rotation, trust) is out of scope for the
-  engine and must be documented for users.
-- The canonical form freezes the serialization of `ForensicData`, `Finding`
-  and `ForensicTimestamp`. Changing them changes every seal (ADR-0005).
-- Open: JCS versus a project-specific canonical form; detached signatures
-  versus an in-toto/DSSE envelope, to interoperate with supply-chain tooling.
+- Over the Unizar W10-PC5 triage (a 28-task lock, 244 inputs):
+  - verifying the files takes 2.6 s at 7 MB peak;
+  - verifying with the re-run takes 16.7 s at 25 MB;
+  - one flipped byte in an output fails only `outputs`.
+- The canonical form freezes the serialization of the plan, the statement and
+  the envelope. Changing it changes every digest and signature, and needs a new
+  ADR. Locks and manifests are hashed as files, so their pretty-printed form
+  stays free to change, as long as runs reproduce.
+- The seal is a standard DSSE envelope, so supply-chain tooling can read it.
+  The statement is our own type, not an in-toto Statement.
+
+Limits:
+- **No timestamp.** A seal proves who signed what, not when. RFC 3161
+  timestamping of the envelope is deferred.
+- **No trust policy, rotation or revocation.** Which keys to trust is the
+  examiner's organisation's decision. Key files get no Windows ACL.
+- **The prompt is sealed only by hash.**
+- **Untrusted signatures cannot be checked.** A signature by a key the verifier
+  was not given is reported as not trusted here.
+
+Deferred:
+- timestamps;
+- moving the plan/lock model and executor from frnsc-pipeline into frnsc-plan
+  (ADR-0002);
+- `frnsc-plan` gaining its own CLI.

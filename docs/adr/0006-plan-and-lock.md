@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-28, revised and accepted 2026-11-29
+- **Amended by:** ADR-0007 (a plan's digest is computed over its canonical JSON)
 
 ## Context
 A case is hundreds of files across triage collections and disk images. A plan
