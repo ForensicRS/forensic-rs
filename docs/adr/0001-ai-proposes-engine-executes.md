@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-28
+- **Forensic mode built:** ADR-0010
 
 ## Context
 forensic-rs already exposes its tools to an AI through the protocol-neutral

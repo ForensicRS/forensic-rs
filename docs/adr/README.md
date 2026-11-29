@@ -26,3 +26,4 @@ it.
 | [0007](0007-sealing.md) | Sealing plans and results outside core | accepted |
 | [0008](0008-bounded-memory.md) | Resident memory does not scale with the evidence | accepted |
 | [0009](0009-approval.md) | Approving a lock before it runs | accepted |
+| [0010](0010-mcp-forensic-mode.md) | MCP forensic mode | accepted |
