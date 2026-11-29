@@ -25,3 +25,4 @@ it.
 | [0006](0006-plan-and-lock.md) | Plans with selectors, resolved into a lock | accepted |
 | [0007](0007-sealing.md) | Sealing plans and results outside core | accepted |
 | [0008](0008-bounded-memory.md) | Resident memory does not scale with the evidence | accepted |
+| [0009](0009-approval.md) | Approving a lock before it runs | accepted |

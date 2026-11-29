@@ -55,12 +55,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MountResolver::components()` list what a run used, so an engine can record it in a run manifest
   (`docs/adr/0004-versioned-component-identity.md`).
 - `docs/adr/`: architecture decision records for AI-directed, reproducible plans (ADR-0001 to
-  ADR-0008). ADR-0006 (plans and locks) is accepted as built in frnsc-pipeline: definition
+  ADR-0009). ADR-0006 (plans and locks) is accepted as built in frnsc-pipeline: definition
   selectors, a lock with every input's sha256 and companions, and locked runs that read only the
   locked files; its limits and deferred work are listed in the record. ADR-0007 (sealing) is
   accepted as built in the new frnsc-plan crate: canonical JSON (a strict RFC 8785 subset),
   Ed25519 examiner keys, DSSE seals of a locked run, and verification without AI or network.
-  forensic-rs itself still holds no crypto.
+  forensic-rs itself still holds no crypto. ADR-0009 (approvals) is accepted as built in
+  frnsc-plan and frnsc-pipeline: a DSSE approval of a lock, signed before the run, that a
+  locked run can be gated on and that its manifest and seal name.
 - `RegistryExt::expand_key_pattern_paths` and `open_key_path`, with `KeyPath`/`KeySegment`: a
   match keeps every wildcard-matched segment's stored name, so a key whose name decodes lossily is
   reached and reopened (and two whose names decode alike stay two). `expand_key_pattern` is now its

@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-28, revised and accepted 2026-11-29
+- **Amended by:** ADR-0009 (a seal of a run gated on an approval follows that approval)
 
 ## Context
 A reproducible result is only useful as evidence if nobody can change the
