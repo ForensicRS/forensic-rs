@@ -1,51 +1,131 @@
 # ADR-0006: Plans with selectors, resolved into a lock
 
-- **Status:** proposed
-- **Date:** 2026-11-28
+- **Status:** accepted
+- **Date:** 2026-11-28, revised and accepted 2026-11-29
 
 ## Context
 A case is hundreds of files across triage collections and disk images. A plan
 that names host paths is neither portable nor reviewable, and a plan that says
 only "parse the event logs" is not reproducible on its own.
 
-What already exists:
+What already existed:
 - `ParseContext::locate_artifact_files` resolves ForensicArtifacts definitions
-  (frnsc-artifacts, 736 definitions pinned to `KB_COMMIT`) against a VFS,
-  sorted.
+  (frnsc-artifacts, 736 definitions pinned to `KB_COMMIT`), sorted.
 - It expands `%%users.*%%` per user and records the SID (`LocatedFile.sid`).
 - `MountResolver` descends images into volumes.
+- The inventory (ADR-0008) lists each source once, with each file's probed
+  format, and `hash_entry` hashes an entry on demand.
+- Format crates group a file with its companions as a `Mounted::FileSet`
+  (`EseLogSetFactory`, `SqliteWalSetFactory`).
 
-What does not exist:
-- an inventory of every file with its hash;
-- a selector type;
-- a lock.
+## Decision
+The model is proven in frnsc-pipeline (`src/plan/`, commands
+`plan schema | init | validate | lock | run`) and moves into forensic-rs once it
+is stable (ADR-0002). forensic-rs did not change for it.
 
-## Decision (proposed)
-- **Inventory first.** A deterministic inventory step mounts every evidence
-  item through `MountResolver`/`ContainerFs`, then records each file's
-  relative path, size, content hash, provenance and probed format. The
-  inventory is itself a hashed output.
-- **Plans use selectors, not paths.**
-  - A selector is a ForensicArtifacts definition or group name
-    (`WindowsXMLEventLogSecurity`, `BrowserHistory`), a format
-    (`MountKind::EventLog`), or an explicit VFS path for unusual locations.
-  - Fan-out is per located file, and per user for `%%users.*%%` definitions.
-- **The plan is the intent, the lock is the resolution.** Like
-  `Cargo.toml`/`Cargo.lock`, the lock lists:
-  - every task, its component refs and parameters;
-  - every input by content hash;
-  - the KB commit;
-  - the engine's dependency lockfile hash.
+- **The plan is the intent; the lock is the resolution,** like
+  `Cargo.toml`/`Cargo.lock`. Both are JSON.
+- **The plan:**
+  - `plan_version`;
+  - `tasks`, one per parser, each with `select`: a list of selectors;
+  - `analyzers`, by name.
 
-  The same plan over the same evidence gives the same lock.
-- **Plan nodes are analyzers and parsers with parameters.** Format factories
-  and backends are not nodes; they appear in the lock as mount components.
+  It names no path and no evidence. Its JSON Schema comes from `ValueSchema`
+  (ADR-0003); that is what an AI is given to propose one. A plan's digest is the
+  sha256 of its compact JSON.
+- **Selectors, v1: a ForensicArtifacts definition or group** that the parser
+  declares (`Requirement::Artifact`). A parser with no declared definition
+  cannot be planned yet (`core.container_inventory`, `core.registry_collector`,
+  the NTFS `$I30`/`$SDS` parsers, FeatureUsage). In v1, 28 of the
+  pipeline's 33 parsers can be planned.
+- **Fan-out is per parser per source.** One task resolves every file its
+  selectors locate in that source.
+- **Validation** runs before any evidence is touched. It checks that:
+  - each parser exists, can be planned, and appears once;
+  - each selected definition is in the KB and declared by the parser;
+  - each analyzer exists.
+- **The lock** records:
+  - **identity:** the plan digest, the engine (tool, version, sha256 of its
+    `Cargo.lock`), the KB commit, the host and the acquisition;
+  - **components:** every component at its version, including the file-set
+    factories used for companions;
+  - **per source:** the label and locator (no host path), the sha256 of its
+    inventory, the hive `Registry` backend with every file it opened, and the
+    tasks in execution order (parser id order).
+  - **per task:** each located file, with its definition, group member, SID,
+    size and sha256, plus its companions (`companion_of`). Definitions with no
+    file are listed as `unresolved`; matched directories as `directories`.
+- **How the lock is resolved:**
+  1. Selectors are located against the inventory with the same
+     `locate_artifact_files` the parsers use.
+  2. Each located file is offered to the file-set factories, and their
+     non-primary members are locked with it. A parser replays an ESE log or a
+     SQLite WAL, so the lock must name them.
+  3. The registry backend is built over a recording filesystem, which learns
+     the hives and logs it reads.
+  4. Every distinct file is hashed once, streamed, when it becomes an input
+     (ADR-0008).
+
+  The same plan over the same evidence gives the same lock, byte for byte,
+  wherever the evidence sits.
+- **Running a lock:**
+  - **It refuses before writing anything** when any of these differ from the
+    lock: the engine, the KB commit, a component version, the host, the sources,
+    an inventory digest, or any input's size or sha256.
+  - **It reads only what the lock names.** The parsers run serially over a view
+    of each source (`LockedFs`):
+    - listings and metadata pass through, because the verified inventory
+      digest already fixes every path, kind and size;
+    - opening an existing file the lock does not name is refused as "not found",
+      counted, and reported (the run summary, and one `ReadOutsideLock`
+      finding);
+    - a missing path stays a plain "not found".
+
+    Nothing outside the lock can shape the output.
+  - **The run's manifest names the plan digest and the lock's sha256.**
 
 ## Consequences
-- Selector resolution reuses the catalog that parsers already use, so "all
-  EVTX files" and "Chrome history per user" are named the same way an analyst
-  and the parsers already name them.
-- The EVTX parser today reads only the six `WindowsXMLEventLog*` definitions.
-  A format selector needs the inventory to find other `.evtx` files.
-- Open: where the plan and lock types live (forensic-rs per ADR-0002, once
-  they are stable), and the canonical encoding (see ADR-0007).
+- Selector resolution reuses the catalog the parsers already use, so a plan
+  names "Security event log" or "Chrome history per user" the way an analyst
+  does.
+- A lock exposes the knowledge base's reach. A plan that includes Linux parsers
+  locks Windows files on a Windows triage through the file-name fallback
+  (`*.log`). That is what a plain run feeds those parsers too. A plan should be
+  narrowed to the evidence's OS.
+- A refused open shows that a plan left something out. Narrowing a parser's
+  selectors produces refusals for the files it would otherwise read. That
+  includes the run's first real one, a SQLite `-wal`, which is why the lock now
+  names companions.
+- Over the Unizar W10-PC5 triage (817 files), the 28-task plan locks 244 files
+  (342 MB) in about 3 s. The run is byte-identical on two runs, refuses nothing,
+  and every planned parser produces as many records as in a plain run.
+
+Limits of v1:
+- **Enforcement is per source, not per task.** A parser can read a file that
+  another task locked, so per-task attribution in the lock describes selection,
+  not proof of what a parser opened. Isolating tasks needs a per-parser view in
+  `ParseContext`.
+- **Metadata beyond path, kind and size is not locked.** Timestamps and
+  attributes from `metadata()` are evidence state the inventory does not hash.
+  A parser that emits a file's timestamps depends on them.
+- **The locked-path set is resident.** It grows with the number of locked
+  inputs, not with the evidence. A sorted file-backed lookup replaces it if
+  locks reach about 100k inputs.
+- **The locator matches directories.** `locate_files` and `locate_files_in`
+  return a directory a file glob matches (a triage that holds `History` as a
+  folder). The lock lists it under `directories` rather than locking it.
+- **A plain run and a locked run each walk the source once more** (the
+  inventory check, then hashing). The evidence layer still builds the registry
+  once more than needed.
+
+Deferred:
+- format and explicit-path selectors, which need a way to hand a parser its
+  inputs (a `ParseContext` task-input seam);
+- per-file and per-user fan-out, with the content-addressed result cache that
+  makes it pay;
+- parameters on plan nodes, added when the first component declares a
+  schema;
+- explicit DAG edges between parsers and analyzers (execution order is parser
+  id order today);
+- parallel locked runs (they need canonical output, ADR-0005);
+- sealing the plan, lock and manifest (ADR-0007).
