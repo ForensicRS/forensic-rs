@@ -2,7 +2,8 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-28, revised and accepted 2026-11-29
-- **Amended by:** ADR-0007 (a plan's digest is computed over its canonical JSON)
+- **Amended by:** ADR-0007 (a plan's digest is computed over its canonical JSON); 2026-12-07
+  (the engine names its local crates by commit)
 
 ## Context
 A case is hundreds of files across triage collections and disk images. A plan
@@ -47,7 +48,7 @@ is stable (ADR-0002). forensic-rs did not change for it.
   - each analyzer exists.
 - **The lock** records:
   - **identity:** the plan digest, the engine (tool, version, sha256 of its
-    `Cargo.lock`), the KB commit, the host and the acquisition;
+    `Cargo.lock`, and each local crate's commit; see the amendment below), the KB commit, the host and the acquisition;
   - **components:** every component at its version, including the file-set
     factories used for companions;
   - **per source:** the label and locator (no host path), the sha256 of its
@@ -130,3 +131,35 @@ Deferred:
   id order today);
 - parallel locked runs (they need canonical output, ADR-0005);
 - sealing the plan, lock and manifest (ADR-0007).
+
+## Amendment (2026-12-07): the engine names its local crates by commit
+
+`Cargo.lock` pins every registry and git crate, but a crate patched to a local
+checkout appears there with a version and no source. While 0.14 is not on
+crates.io the engine is built that way: forensic-rs and every frnsc crate are
+local checkouts. A change to their code changed the output without changing
+the engine identity, so `plan run` would have run an old lock on a different
+engine without a word. The fix of ADR-0005's host-metadata leak was such a
+change; it was caught only because a dependency bump changed `Cargo.lock` in
+the same build.
+
+Decision:
+- **The engine lists its local crates.** `engine.sources` names each crate
+  built from a local checkout (and the engine's own crate) with its git commit
+  and whether the checkout had uncommitted changes. It is absent when every
+  crate is pinned, so earlier locks and seals read the same.
+- **Only a committed engine is sealed.** A run whose engine was built from
+  uncommitted or unknown sources is not sealed, and such a seal fails
+  `verify` (the `engine` check). Development can opt in explicitly; the seal
+  then still records the engine as dirty.
+- **Commits, not source hashes.** A commit is readable (the lock says which
+  forensic-rs ran) and the same on every machine. Hashing the source tree was
+  rejected: it is opaque and breaks on line endings and file order.
+
+Consequences:
+- The engine records where its crates came from only as far as cargo's
+  configuration files show it: a patch passed with `--config` on the command
+  line cannot be traced, and those crates are recorded as `unknown` (not
+  sealable). The local build patches through `.cargo/config.toml`.
+- Every lock records commits, so committing any of the local crates gives a
+  new engine identity, as a `Cargo.lock` change does.
