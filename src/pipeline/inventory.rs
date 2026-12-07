@@ -77,6 +77,11 @@ pub const FIELDS: &[FieldSpec] = &[
 /// -- every fact beyond generic file metadata comes from [`FileSystem::as_attributes`]
 /// ([`crate::traits::vfs::PathAttributes`]), forwarded verbatim.
 ///
+/// A container's own record carries no `file.created` or `file.accessed`: when the container
+/// sits on the host filesystem those are when it was copied and last read, so they would differ
+/// between two copies of the same evidence (ADR-0005). Its `file.modified` is kept (a copy that
+/// preserves times, such as `rsync -a`, preserves it). Member records keep all their times.
+///
 /// Stateless (`&self`); all per-run state lives in the [`ParserRun::Push`] closure
 /// [`Self::open`] returns, so one instance behind an `Arc` serves the serial pipeline and every
 /// parallel worker.
@@ -324,11 +329,17 @@ fn build_record(
             if let Some(file_id) = meta.id {
                 data.set(dictionary::FILE_INODE, file_id.as_u128().to_string());
             }
-            if let Some(t) = meta.times.created {
-                data.set(dictionary::FILE_CREATED, t);
-            }
-            if let Some(t) = meta.times.accessed {
-                data.set(dictionary::FILE_ACCESSED, t);
+            // A container's own entry may sit on the examiner's filesystem (a triage folder),
+            // where its birth time is when it was copied and its access time moves on every
+            // read: host facts, not evidence, and they would make the record depend on the copy
+            // (ADR-0005). A member's times come from inside the container and are kept.
+            if record_type != RECORD_TYPE_CONTAINER {
+                if let Some(t) = meta.times.created {
+                    data.set(dictionary::FILE_CREATED, t);
+                }
+                if let Some(t) = meta.times.accessed {
+                    data.set(dictionary::FILE_ACCESSED, t);
+                }
             }
             if let Some(t) = meta.times.modified {
                 // A documented verbatim alias, never synthesized: whatever the backend
@@ -384,6 +395,7 @@ mod tests {
         core::cancel::CancellationToken,
         core::path::FPath,
         data::ForensicData,
+        dictionary,
         err::{ForensicError, ForensicResult},
         field::{Field, Text},
         pipeline::{
@@ -396,6 +408,7 @@ mod tests {
             VMetadata,
         },
         utils::testing::{InMemoryVirtualFileSystem, TestingRegistry},
+        utils::time::ForensicTimestamp,
     };
 
     use super::{ContainerInventoryParser, RECORD_TYPE_CONTAINER, RECORD_TYPE_MEMBER};
@@ -540,6 +553,87 @@ mod tests {
 
     fn field_str<'a>(data: &'a ForensicData, key: &str) -> Option<&'a str> {
         data.field_as_str(key)
+    }
+
+    /// `fake_fs` as another copy would show it: every entry with its own birth and access
+    /// times (when it was copied, when it was last read) and a modification time the copy kept.
+    struct Copied {
+        inner: Arc<FakeContainerFs>,
+        stamp: i64,
+    }
+
+    impl FileSystem for Copied {
+        fn open(&self, path: &FPath) -> ForensicResult<Box<dyn crate::traits::vfs::VirtualFile>> {
+            self.inner.open(path)
+        }
+        fn metadata(&self, path: &FPath) -> ForensicResult<VMetadata> {
+            let mut meta = self.inner.metadata(path)?;
+            let copied = ForensicTimestamp::from_unix_secs(self.stamp);
+            meta.times.created = Some(copied);
+            meta.times.accessed = Some(copied);
+            meta.times.modified = Some(ForensicTimestamp::from_unix_secs(1_600_000_000));
+            Ok(meta)
+        }
+        fn read_dir(
+            &self,
+            path: &FPath,
+        ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<DirEntry>> + '_>> {
+            Ok(Box::new(self.inner.read_dir(path)?.map(|entry| {
+                entry.map(|mut entry| {
+                    entry.metadata = None;
+                    entry
+                })
+            })))
+        }
+        fn source(&self) -> SourceKind {
+            self.inner.source()
+        }
+        fn case_sensitivity(&self) -> CaseSensitivity {
+            self.inner.case_sensitivity()
+        }
+        fn as_attributes(&self) -> Option<&dyn PathAttributes> {
+            Some(self.inner.as_ref())
+        }
+    }
+
+    #[test]
+    fn a_container_record_carries_no_host_birth_or_access_time() {
+        let container = |stamp| {
+            let (records, _, _) = run(Arc::new(Copied {
+                inner: fake_fs(),
+                stamp,
+            }));
+            records
+        };
+        let (first, second) = (container(1_700_000_000), container(1_800_000_000));
+        let own = |records: &[ForensicData]| {
+            records
+                .iter()
+                .find(|d| field_str(d, "container.record_type") == Some(RECORD_TYPE_CONTAINER))
+                .cloned()
+                .expect("a container record")
+        };
+        let (a, b) = (own(&first), own(&second));
+        for key in [dictionary::FILE_CREATED, dictionary::FILE_ACCESSED] {
+            assert!(a.field(key).is_none(), "{key} on the container record");
+        }
+        assert!(a.field(dictionary::FILE_MODIFIED).is_some());
+        assert_eq!(
+            a.field(dictionary::FILE_MODIFIED),
+            b.field(dictionary::FILE_MODIFIED)
+        );
+        assert_eq!(
+            a.field("container.timestamp"),
+            b.field("container.timestamp")
+        );
+
+        // A member's times come from inside the container: kept as the backend reports them.
+        let member = first
+            .iter()
+            .find(|d| field_str(d, "container.record_type") == Some(RECORD_TYPE_MEMBER))
+            .expect("a member record");
+        assert!(member.field(dictionary::FILE_CREATED).is_some());
+        assert!(member.field(dictionary::FILE_ACCESSED).is_some());
     }
 
     #[test]

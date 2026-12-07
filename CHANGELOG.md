@@ -179,6 +179,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking (output):** the inventory records no size for a directory (`InventoryEntry::size`
+  is `None`), and `core.container_inventory` no longer emits a container's own `file.created` and
+  `file.accessed`; member records keep theirs. Both were facts about the examiner's filesystem,
+  so the same evidence on two hosts gave different inventory digests and timelines. Every lock
+  and seal made before changes (ADR-0005, amended).
 - **Breaking:** `SourceHandle::mint` is interned: records with the same source, acquisition and
   recovery share one `ProvenanceId`, so the store grows per source, not per record (a 10M-record
   run over 1k sources peaks at 2.4 MiB instead of about 1 GiB). `record_count()` counts distinct

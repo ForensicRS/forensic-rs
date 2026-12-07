@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-28
+- **Amended:** 2026-12-07 (host filesystem metadata is not output)
 
 ## Context
 Reproducibility (ADR-0001) only holds if the same evidence, plan and component
@@ -47,3 +48,38 @@ Three leaks were found:
 - Live backends (frnsc-liveregistry-rs, frnsc-triage) are non-deterministic
   by nature, and can be a plan's input only through a collected, hashed copy.
 - Making parallel runs reproducible (canonicalization) is future engine work.
+
+## Amendment (2026-12-07): host filesystem metadata is not output
+
+Moving the work from one machine to another showed two more leaks. The same
+evidence, byte-identical (8,268 files checked by sha256), copied from an ext4
+host to an XFS host, gave a different inventory digest and two different
+timeline records:
+- the inventory recorded directory sizes, which belong to the filesystem
+  holding the evidence (ext4 4096, XFS varies with the entries), so every lock
+  was a function of the host;
+- `core.container_inventory` emitted the container's own `file.created` and
+  `file.accessed`. On a folder of collected files those are when the copy was
+  made and when it was last read.
+
+Within one machine, runs stayed byte-identical, which is why neither showed.
+
+Decision:
+- **Facts about the examiner's filesystem are not output.** A field whose value
+  depends on where the evidence sits (its directory sizes, its birth and access
+  times as a copy) is left out, not normalized.
+- **The inventory records no size for a directory.** `InventoryEntry::size` is
+  `None` for directories; files keep theirs.
+- **A container's own record carries no birth or access time.** Its
+  `file.mtime` (and `container.timestamp`) stay: a copy that preserves times,
+  such as `rsync -a`, preserves them. Member records keep every time, because
+  those come from inside the container.
+
+Consequences:
+- Every inventory digest, and with it every lock and seal made before this
+  change, differs from what this engine produces. Old seals still verify their
+  files; they no longer re-run (`plan verify --evidence`).
+- The rule is narrow on purpose. A container that sits inside an image (an OLE
+  file on an NTFS volume) also loses its birth and access times in this
+  record; the NTFS parsers still emit them from `$STANDARD_INFORMATION` and
+  `$FILE_NAME`.

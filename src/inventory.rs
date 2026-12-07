@@ -53,7 +53,10 @@ pub struct InventoryEntry {
     /// The path inside the source's filesystem, as its walk reports it.
     pub path: String,
     pub kind: EntryKind,
-    /// Size in bytes, when the backend reports it.
+    /// Size in bytes of a file, when the backend reports it. Always `None` for a directory:
+    /// a directory's size is a property of the filesystem holding it (ext4 reports 4096, XFS
+    /// varies with its entries), not of the evidence, so the same evidence copied between hosts
+    /// would give different inventories (ADR-0005).
     pub size: Option<u64>,
     /// `FileAttributes` bits (`CONTAINER`, `VOLUME`, ...).
     pub attributes: u32,
@@ -205,7 +208,10 @@ impl<'a> InventoryBuilder<'a> {
             let mut record = InventoryEntry {
                 path: entry.path.as_str().to_string(),
                 kind,
-                size: metadata.as_ref().map(|m| m.size),
+                size: match kind {
+                    EntryKind::Directory => None,
+                    _ => metadata.as_ref().map(|m| m.size),
+                },
                 attributes: metadata.as_ref().map_or(0, |m| m.attributes.bits()),
                 format: None,
                 format_score: None,
@@ -303,6 +309,77 @@ mod tests {
             .find(|e| e.path.ends_with("notes.txt"))
             .unwrap();
         assert_eq!((txt.kind, txt.size), (EntryKind::File, Some(4)));
+    }
+
+    /// The same tree on another host's filesystem: directories report a different size and
+    /// every entry different birth and access times, as an ext4 and an XFS copy do.
+    struct OtherHost {
+        inner: Arc<dyn FileSystem>,
+        dir_size: u64,
+        stamp: i64,
+    }
+
+    impl FileSystem for OtherHost {
+        fn open(&self, path: &FPath) -> ForensicResult<Box<dyn crate::traits::vfs::VirtualFile>> {
+            self.inner.open(path)
+        }
+        fn metadata(&self, path: &FPath) -> ForensicResult<crate::traits::vfs::VMetadata> {
+            let mut meta = self.inner.metadata(path)?;
+            if meta.file_type == VFileType::Directory {
+                meta.size = self.dir_size;
+            }
+            let t = crate::utils::time::ForensicTimestamp::from_unix_secs(self.stamp);
+            meta.times.created = Some(t);
+            meta.times.accessed = Some(t);
+            Ok(meta)
+        }
+        fn read_dir(
+            &self,
+            path: &FPath,
+        ) -> ForensicResult<
+            Box<dyn Iterator<Item = ForensicResult<crate::traits::vfs::DirEntry>> + '_>,
+        > {
+            // No metadata in the listing, so every entry's metadata comes from `metadata`.
+            Ok(Box::new(self.inner.read_dir(path)?.map(|entry| {
+                entry.map(|mut entry| {
+                    entry.metadata = None;
+                    entry
+                })
+            })))
+        }
+        fn source(&self) -> crate::traits::vfs::SourceKind {
+            self.inner.source()
+        }
+        fn case_sensitivity(&self) -> crate::traits::vfs::CaseSensitivity {
+            self.inner.case_sensitivity()
+        }
+    }
+
+    #[test]
+    fn the_same_tree_on_another_host_gives_the_same_inventory() {
+        let entries = |dir_size, stamp| {
+            let host: Arc<dyn FileSystem> = Arc::new(OtherHost {
+                inner: fs(),
+                dir_size,
+                stamp,
+            });
+            let mut inventory = MemoryInventory::new();
+            InventoryBuilder::new()
+                .build(&host, &mut inventory)
+                .unwrap();
+            inventory.entries().map(Result::unwrap).collect::<Vec<_>>()
+        };
+        let (ext4, xfs) = (entries(4096, 1_700_000_000), entries(54, 1_800_000_000));
+        assert_eq!(ext4, xfs);
+        let directories: Vec<&InventoryEntry> = ext4
+            .iter()
+            .filter(|e| e.kind == EntryKind::Directory)
+            .collect();
+        assert!(!directories.is_empty());
+        assert!(
+            directories.iter().all(|e| e.size.is_none()),
+            "{directories:?}"
+        );
     }
 
     #[test]
