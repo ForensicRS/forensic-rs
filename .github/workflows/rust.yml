@@ -47,6 +47,13 @@ jobs:
     - name: Test without default features
       run: cargo test --all-targets --no-default-features
 
+    # The compile-fail fixtures compare rustc's error text, so they are blessed for this
+    # job's toolchain only (tests/trybuild.rs `PINNED`); every other toolchain skips them.
+    - name: Compile-fail tests
+      run: cargo test --test trybuild -- --nocapture
+      env:
+        FORENSIC_RS_TRYBUILD_REQUIRED: "1"
+
     - name: Docs
       run: cargo doc --no-deps
       env:
