@@ -1307,7 +1307,9 @@ mod registry_tests {
         assert_eq!(file_children.len(), 1);
         assert_eq!(file_children[0].name, "[plist]");
         let hook_root = file_children[0].id.path.clone();
-        assert_eq!(hook_root, format!("{matching_path}/[plist]"));
+        // Joined with the parent's own separator: `\` on Windows paths.
+        let join = crate::capabilities::resources::child_path;
+        assert_eq!(hook_root, join(&matching_path, "[plist]"));
 
         let root_children = provider.children(&hook_root, &cancel).unwrap();
         assert_eq!(root_children.len(), 1);
@@ -1323,13 +1325,13 @@ mod registry_tests {
 
         // A path nested one level into the hook's namespace reaches the hook's
         // nested branch.
-        let nested_path = format!("{hook_root}/Applications");
+        let nested_path = join(&hook_root, "Applications");
         let nested_children = provider.children(&nested_path, &cancel).unwrap();
         assert_eq!(nested_children.len(), 1);
         assert_eq!(nested_children[0].name, "Sub");
 
         // The hook's namespace does not exist below a file it does not match.
-        let forged = format!("{plain_path}/[plist]");
+        let forged = join(&plain_path, "[plist]");
         let err = provider.children(&forged, &cancel).unwrap_err();
         assert_eq!(err.kind, CapabilityErrorKind::NotFound);
 

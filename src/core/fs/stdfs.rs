@@ -229,8 +229,9 @@ mod tst {
             std::env::temp_dir().join(format!("forensic_rs_stdfs_sorted_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // Created out of order, so a listing in creation order would not be sorted.
-        for name in ["c.evtx", "a.evtx", "B.evtx", "b.evtx"] {
+        // Created out of order, so a listing in creation order would not be sorted. No two
+        // names differ only by case: NTFS and APFS would make them one file.
+        for name in ["d.evtx", "c.evtx", "a.evtx", "B.evtx"] {
             std::fs::write(dir.join(name), b"x").unwrap();
         }
         std::fs::create_dir(dir.join("0sub")).unwrap();
@@ -241,7 +242,7 @@ mod tst {
             .map(|e| e.unwrap().file_name().unwrap().to_string())
             .collect();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(names, ["0sub", "B.evtx", "a.evtx", "b.evtx", "c.evtx"]);
+        assert_eq!(names, ["0sub", "B.evtx", "a.evtx", "c.evtx", "d.evtx"]);
     }
 
     #[test]
