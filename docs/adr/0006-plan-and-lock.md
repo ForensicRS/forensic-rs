@@ -4,7 +4,8 @@
 - **Date:** 2026-11-28, revised and accepted 2026-11-29
 - **Amended by:** ADR-0007 (a plan's digest is computed over its canonical JSON); 2026-12-07
   (the engine names its local crates by commit); 2026-12-12 (confined folder sources, inputs
-  re-checked after the run; the engine names its build and binary)
+  re-checked after the run; the engine names its build and binary); 2026-12-13
+  (confined folders resolve absolute links from the folder, as a chroot)
 
 ## Context
 A case is hundreds of files across triage collections and disk images. A plan
@@ -179,13 +180,23 @@ fix:
 
 Decision:
 - **Folder sources are confined.** A folder is read through
-  `StdVirtualFS::confined_to(root)`: a symlink that resolves inside the folder
-  is followed (collectors keep links like `etc/localtime`); one that leads out
-  is never opened or measured. The inventory still lists it as a symlink, and
-  opening it is an error naming the link and its stored target, never the host
-  path it resolves to. A lock over such a folder fails until the copy is fixed;
-  a plain run reports the error and a finding, and parses nothing through the
-  link.
+  `StdVirtualFS::confined_to(root)`, which resolves every symlink itself as if
+  the folder were the root of the system it came from (a chroot). A relative
+  target resolves from the link's directory (`etc/localtime -> zone`). An
+  absolute target resolves from the folder: in a collected Linux root,
+  `etc/systemd/system/syslog.service -> /usr/lib/systemd/system/rsyslog.service`
+  is the collection's own `usr/lib/...`, so an absolute link never reaches the
+  examiner's files and means on every copy what it meant on the host. A `..`
+  that climbs above the folder is refused: a folder is not always a filesystem
+  root, so nothing it could mean is in the evidence. Refusal is an error naming
+  the link and its stored target, never a host path; more than 40 links on one
+  path (a loop) is an error too. The file opened is the resolved path, so the
+  operating system follows no link of its own. The inventory still lists links
+  as links. A lock over a folder with a refused link fails until the copy is
+  fixed; a plain run reports the error and a finding, and parses nothing
+  through the link. (Amended 2026-12-13: absolute targets were refused at first,
+  which on a UAC collection of an Ubuntu host lost `etc/localtime` and every
+  enabled systemd unit.)
 - **Inputs are hashed again after the run.** A locked run re-hashes every input
   once its outputs are written. A difference fails the run before
   `manifest.json` is written, so the run cannot be sealed.

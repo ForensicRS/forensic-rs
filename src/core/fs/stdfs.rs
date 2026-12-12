@@ -42,15 +42,36 @@ fn timestamp_from(
 /// A basic Virtual filesystem that uses the Rust standard library filesystem
 ///
 /// [`StdVirtualFS::new`] reads any host path and follows symlinks wherever they lead.
-/// [`StdVirtualFS::confined_to`] is for a folder of evidence: a symlink is still followed when
-/// it resolves inside the folder (collectors keep links such as `etc/localtime`), but a path
-/// whose real location leaves the folder is never opened or measured. It is an error naming the
-/// link and its stored target, so the host's own files can't stand in for evidence.
+/// [`StdVirtualFS::confined_to`] is for a folder of evidence, and never reads outside it. It
+/// resolves every symlink itself, the way the system the evidence came from would, as if the
+/// folder were its root (a chroot):
+///
+/// - a relative target resolves from the link's directory (`etc/localtime -> zone`);
+/// - an absolute target resolves from the folder, not from the examiner's root: in a collected
+///   Linux root, `etc/systemd/system/syslog.service -> /usr/lib/systemd/system/rsyslog.service`
+///   is the collection's own `usr/lib/...`, and an absolute target never reaches a host file;
+/// - a `..` that would climb above the folder is an error naming the link and its stored
+///   target: a folder of evidence is not always a filesystem root, so nothing it could mean is
+///   inside the evidence;
+/// - more than [`MAX_LINK_HOPS`] links on one path (a loop) is an error.
+///
+/// The file opened is the resolved path, so the operating system follows no link of its own.
 #[derive(Clone, Default)]
 pub struct StdVirtualFS {
-    /// The canonical root a confined filesystem never reads outside of.
-    root: Option<std::path::PathBuf>,
+    /// The root of a confined filesystem.
+    root: Option<ConfinedRoot>,
 }
+
+#[derive(Clone)]
+struct ConfinedRoot {
+    /// As given (made absolute): the prefix the caller's paths carry.
+    given: std::path::PathBuf,
+    /// Canonical: where links are resolved from.
+    real: std::path::PathBuf,
+}
+
+/// The most symlinks one confined path may go through, as Linux's `MAXSYMLINKS`.
+pub const MAX_LINK_HOPS: usize = 40;
 
 impl StdVirtualFS {
     pub fn new() -> Self {
@@ -60,68 +81,125 @@ impl StdVirtualFS {
     /// A filesystem that reads only inside `root` (see the type's documentation). `root` must
     /// exist.
     pub fn confined_to(root: impl AsRef<std::path::Path>) -> ForensicResult<Self> {
+        let root = root.as_ref();
         Ok(Self {
-            root: Some(std::fs::canonicalize(root)?),
+            root: Some(ConfinedRoot {
+                given: std::path::absolute(root)?,
+                real: std::fs::canonicalize(root)?,
+            }),
         })
     }
 
-    /// `path` on the host, after checking it stays inside the root of a confined filesystem.
+    /// Where to read `path` on the host: as it is when unconfined, or resolved inside the root
+    /// of a confined filesystem.
     fn checked(&self, path: &FPath) -> ForensicResult<std::path::PathBuf> {
         let host = path.to_std_path();
         let Some(root) = &self.root else {
             return Ok(host);
         };
-        // A path that does not exist fails here with its own I/O error, as `open` would.
-        let real = std::fs::canonicalize(&host)?;
-        if real.starts_with(root) {
-            return Ok(host);
-        }
-        Err(ForensicError::io_error(
-            ErrorKind::PermissionDenied,
-            format!(
-                "{} leaves the evidence folder: a symlink is not followed out of it",
-                escaping_link(root, &host)
-            ),
-        ))
+        let host = std::path::absolute(&host)?;
+        let relative = host
+            .strip_prefix(&root.given)
+            .or_else(|_| host.strip_prefix(&root.real))
+            .map_err(|_| {
+                ForensicError::io_error(
+                    ErrorKind::PermissionDenied,
+                    "the path is not inside the evidence folder".to_string(),
+                )
+            })?;
+        resolve_in_root(&root.real, relative)
     }
 }
 
-/// The symlink that takes `host` out of `root`, as `relative/link -> stored target`: the
-/// evidence's own view of the escape, never the host path it resolves to (docs/adr/
-/// 0005-determinism-contract.md). Only a link inside `root` whose target leaves it counts: a
-/// link above the folder (macOS's `/var -> /private/var`) or one that stays inside is not the
-/// escape.
-fn escaping_link(root: &std::path::Path, host: &std::path::Path) -> String {
-    let mut prefix = std::path::PathBuf::new();
-    for component in host.components() {
-        prefix.push(component);
-        let is_link = std::fs::symlink_metadata(&prefix).is_ok_and(|m| m.file_type().is_symlink());
-        if !is_link {
+/// `relative` resolved inside `root` with chroot semantics (see [`StdVirtualFS`]): a path with
+/// no symlink left in it, always under `root`. A missing component ends the resolution; the
+/// rest is appended as it is, and opening it fails with its own "not found".
+fn resolve_in_root(
+    root: &std::path::Path,
+    relative: &std::path::Path,
+) -> ForensicResult<std::path::PathBuf> {
+    use std::collections::VecDeque;
+    use std::path::Component;
+
+    let mut current = root.to_path_buf();
+    let mut pending: VecDeque<std::ffi::OsString> = VecDeque::new();
+    let push_front = |pending: &mut VecDeque<std::ffi::OsString>, path: &std::path::Path| {
+        let parts: Vec<std::ffi::OsString> = path
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(n) => Some(n.to_os_string()),
+                Component::ParentDir => Some("..".into()),
+                // A drive, root or `.`: an absolute target restarts at the root (below).
+                _ => None,
+            })
+            .collect();
+        for part in parts.into_iter().rev() {
+            pending.push_front(part);
+        }
+    };
+    push_front(&mut pending, relative);
+    // The link whose target is being resolved, for an error: `relative/link -> target`.
+    let mut via: Option<String> = None;
+    let mut hops = 0usize;
+    let mut missing = false;
+    while let Some(part) = pending.pop_front() {
+        if missing {
+            current.push(part);
             continue;
         }
-        let Some(parent) = prefix
-            .parent()
-            .and_then(|p| std::fs::canonicalize(p).ok())
-            .filter(|p| p.starts_with(root))
-        else {
-            continue;
-        };
-        let leaves = std::fs::canonicalize(&prefix).map_or(true, |real| !real.starts_with(root));
-        if !leaves {
+        if part == ".." {
+            if current == root {
+                let what = via.unwrap_or_else(|| "the path".to_string());
+                return Err(ForensicError::io_error(
+                    ErrorKind::PermissionDenied,
+                    format!(
+                        "{what} leaves the evidence folder: a symlink is not followed out of it"
+                    ),
+                ));
+            }
+            current.pop();
             continue;
         }
-        let name = prefix.file_name().unwrap_or_default();
-        let relative = parent.join(name);
-        let relative = relative
-            .strip_prefix(root)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| name.to_string_lossy().into_owned());
-        let target = std::fs::read_link(&prefix)
-            .map(|t| t.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| "?".to_string());
-        return format!("{relative} -> {target}");
+        let next = current.join(&part);
+        match std::fs::symlink_metadata(&next) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                hops += 1;
+                if hops > MAX_LINK_HOPS {
+                    return Err(ForensicError::io_error(
+                        ErrorKind::InvalidInput,
+                        format!(
+                            "more than {MAX_LINK_HOPS} symlinks on one path (a loop): {}",
+                            evidence_view(root, &next)
+                        ),
+                    ));
+                }
+                let target = std::fs::read_link(&next)?;
+                via = Some(format!(
+                    "{} -> {}",
+                    evidence_view(root, &next),
+                    target.to_string_lossy()
+                ));
+                if target.has_root() {
+                    current = root.to_path_buf();
+                }
+                push_front(&mut pending, &target);
+            }
+            Ok(_) => current = next,
+            Err(_) => {
+                missing = true;
+                current = next;
+            }
+        }
     }
-    "a path".to_string()
+    Ok(current)
+}
+
+/// `path` relative to `root`, as the evidence names it: never the host path it is at
+/// (docs/adr/0005-determinism-contract.md).
+fn evidence_view(root: &std::path::Path, path: &std::path::Path) -> String {
+    path.strip_prefix(root)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "?".to_string())
 }
 
 pub struct StdVirtualFile {
@@ -255,6 +333,9 @@ impl FileSystem for StdVirtualFS {
         // walk over a folder of evidence is a function of the evidence alone
         // (docs/adr/0005-determinism-contract.md). Entries that fail to read keep their relative
         // order, after the sorted ones.
+        // Listed from where `path` resolves to, named under `path` itself: a directory reached
+        // through a link lists as the link's children.
+        let logical = path.to_std_path();
         let iter = std::fs::read_dir(self.checked(path)?)?;
         let (mut entries, errors): (Vec<_>, Vec<_>) = iter
             .map(|entry| {
@@ -268,7 +349,12 @@ impl FileSystem for StdVirtualFS {
                     VFileType::File
                 };
                 Ok(DirEntry {
-                    path: FPathBuf::from(entry.path().to_string_lossy().into_owned()),
+                    path: FPathBuf::from(
+                        logical
+                            .join(entry.file_name())
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
                     file_type,
                     metadata: None,
                 })
@@ -296,7 +382,7 @@ mod tst {
 
     #[cfg(unix)]
     #[test]
-    fn a_confined_filesystem_follows_links_inside_and_refuses_links_out() {
+    fn a_confined_filesystem_resolves_links_as_if_the_folder_were_root() {
         use crate::core::path::FPath;
         use crate::traits::vfs::{FileSystem, FileSystemExt, VFileType};
         use std::os::unix::fs::symlink;
@@ -305,38 +391,89 @@ mod tst {
             std::env::temp_dir().join(format!("forensic_rs_stdfs_confined_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         // The folder is reached through a symlinked parent, as every temp directory is on
-        // macOS (`/var -> /private/var`): that link is above the evidence, not an escape.
+        // macOS (`/var -> /private/var`): that link is above the evidence, not in it.
         std::fs::create_dir_all(base.join("real")).unwrap();
         symlink(base.join("real"), base.join("alias")).unwrap();
         let (root, outside) = (base.join("alias").join("evidence"), base.join("host"));
-        std::fs::create_dir_all(root.join("etc")).unwrap();
+        for dir in [
+            "etc/systemd/system",
+            "usr/lib/systemd/system",
+            "usr/share/zoneinfo",
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
         std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(root.join("etc/zone"), b"Europe/Madrid").unwrap();
+        std::fs::write(root.join("usr/share/zoneinfo/UTC"), b"evidence zone").unwrap();
+        std::fs::write(
+            root.join("usr/lib/systemd/system/rsyslog.service"),
+            b"[Unit]",
+        )
+        .unwrap();
         std::fs::write(outside.join("secret"), b"host file").unwrap();
-        symlink("zone", root.join("etc/localtime")).unwrap(); // inside
-        symlink(outside.join("secret"), root.join("etc/passwd")).unwrap(); // out, a file
-        symlink(&outside, root.join("hostdir")).unwrap(); // out, a directory
+        // Relative, inside.
+        symlink("../usr/share/zoneinfo/UTC", root.join("etc/localtime")).unwrap();
+        // Absolute, as a collected Linux root keeps them: the evidence's own /usr.
+        symlink(
+            "/usr/lib/systemd/system/rsyslog.service",
+            root.join("etc/systemd/system/syslog.service"),
+        )
+        .unwrap();
+        symlink("/usr/lib", root.join("lib")).unwrap(); // an absolute link to a directory
+        // Absolute, to the examiner's own file: resolved in the evidence, where it isn't.
+        symlink(outside.join("secret"), root.join("etc/passwd")).unwrap();
+        // Relative, climbing out of the folder.
+        symlink("../../host", root.join("hostdir")).unwrap();
+        // A loop.
+        symlink("loop-b", root.join("loop-a")).unwrap();
+        symlink("loop-a", root.join("loop-b")).unwrap();
 
         let at = |p: &str| root.join(p).to_string_lossy().into_owned();
         let fs = StdVirtualFS::confined_to(&root).unwrap();
         assert_eq!(
             fs.read_all(FPath::new(&at("etc/localtime"))).unwrap(),
-            b"Europe/Madrid"
+            b"evidence zone"
         );
-        for (path, link) in [
-            ("etc/passwd", "etc/passwd -> "),
-            ("hostdir/secret", "hostdir -> "),
-        ] {
-            let error = fs
-                .open(FPath::new(&at(path)))
-                .err()
-                .expect("refused")
-                .to_string();
-            assert!(error.contains(link), "{error}");
-            assert!(error.contains("leaves the evidence folder"), "{error}");
-            assert!(fs.metadata(FPath::new(&at(path))).is_err());
-        }
+        assert_eq!(
+            fs.read_all(FPath::new(&at("etc/systemd/system/syslog.service")))
+                .unwrap(),
+            b"[Unit]"
+        );
+        assert!(
+            fs.metadata(FPath::new(&at("lib/systemd/system/rsyslog.service")))
+                .is_ok()
+        );
+        // A directory reached through a link lists under the link's name.
+        let listed: Vec<String> = fs
+            .read_dir(FPath::new(&at("lib/systemd/system")))
+            .unwrap()
+            .map(|e| e.unwrap().path.as_str().to_string())
+            .collect();
+        assert_eq!(listed, [at("lib/systemd/system/rsyslog.service")]);
+
+        // The host's file is never read: the link resolves inside the evidence, to nothing.
+        let error = fs
+            .open(FPath::new(&at("etc/passwd")))
+            .err()
+            .expect("missing");
+        assert!(error.to_string().contains("NotFound"), "{error}");
+
+        let error = fs
+            .open(FPath::new(&at("hostdir/secret")))
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(error.contains("hostdir -> ../../host"), "{error}");
+        assert!(error.contains("leaves the evidence folder"), "{error}");
+        assert!(fs.metadata(FPath::new(&at("hostdir/secret"))).is_err());
         assert!(fs.read_dir(FPath::new(&at("hostdir"))).is_err());
+
+        let error = fs
+            .open(FPath::new(&at("loop-a")))
+            .err()
+            .expect("a loop")
+            .to_string();
+        assert!(error.contains("a loop"), "{error}");
+
         // The links are still listed, as links.
         let kinds: Vec<(String, VFileType)> = fs
             .read_dir(FPath::new(&at("etc")))
