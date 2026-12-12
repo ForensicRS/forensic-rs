@@ -218,7 +218,19 @@ impl ContainerFs {
             // `disk.001/media` is a container inside a container -- so it falls through to the
             // mount-and-descend logic below. Any other file resolves to itself, so `attributes`
             // answers for it and `read_dir` fails in its owning filesystem, as it must on a file.
-            if let Ok(meta) = fs.metadata(rest.as_path()) {
+            let meta = fs.metadata(rest.as_path());
+            // A refusal is an answer, not a sign the path runs through a container: a confined
+            // folder refuses a symlink that leaves it, and that reason must reach the caller.
+            if let Err(
+                e @ ForensicError::Io {
+                    kind: std::io::ErrorKind::PermissionDenied,
+                    ..
+                },
+            ) = meta
+            {
+                return Err(e);
+            }
+            if let Ok(meta) = meta {
                 let look_inside = inclusive
                     && meta.is_file()
                     && self

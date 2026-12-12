@@ -3,7 +3,8 @@
 - **Status:** accepted
 - **Date:** 2026-11-28, revised and accepted 2026-11-29
 - **Amended by:** ADR-0007 (a plan's digest is computed over its canonical JSON); 2026-12-07
-  (the engine names its local crates by commit)
+  (the engine names its local crates by commit); 2026-12-12 (confined folder sources, inputs
+  re-checked after the run)
 
 ## Context
 A case is hundreds of files across triage collections and disk images. A plan
@@ -163,3 +164,40 @@ Consequences:
   sealable). The local build patches through `.cargo/config.toml`.
 - Every lock records commits, so committing any of the local crates gives a
   new engine identity, as a `Cargo.lock` change does.
+
+## Amendment (2026-12-12): what a locked run can read, and when it is checked
+
+The 0.14 review found two ways a locked run could read bytes the lock did not
+fix:
+- **A symlink out of a folder source.** A `Security.evtx` in a triage folder
+  that linked to a file of the examiner's machine was hashed into the lock and
+  would have been parsed, and its records could reach the model. A copy of the
+  evidence elsewhere resolves the link to a different file.
+- **A file that changes between the check and the read.** `run` hashes every
+  input before running, then parsers reopen the files. On evidence that is not
+  read-only, the bytes parsed could differ from the bytes hashed.
+
+Decision:
+- **Folder sources are confined.** A folder is read through
+  `StdVirtualFS::confined_to(root)`: a symlink that resolves inside the folder
+  is followed (collectors keep links like `etc/localtime`); one that leads out
+  is never opened or measured. The inventory still lists it as a symlink, and
+  opening it is an error naming the link and its stored target, never the host
+  path it resolves to. A lock over such a folder fails until the copy is fixed;
+  a plain run reports the error and a finding, and parses nothing through the
+  link.
+- **Inputs are hashed again after the run.** A locked run re-hashes every input
+  once its outputs are written. A difference fails the run before
+  `manifest.json` is written, so the run cannot be sealed.
+- **A verify work directory is never deleted.** The re-run works in a new
+  `verify-<pid>` subdirectory and removes only that; an existing one is an
+  error, never reused.
+
+Limits:
+- A file changed and restored within one run is not detected: only content
+  hashed while it is read would be (a reader that hashes every byte it serves,
+  or a content-addressed copy of the inputs). Evidence should be read-only.
+- Confinement checks a path when it is opened. A link swapped between that
+  check and the open is a race on the examiner's own disk, outside this threat
+  model.
+

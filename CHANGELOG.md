@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `StdVirtualFS::confined_to(root)`: a host filesystem for a folder of evidence. A symlink is
+  followed while it resolves inside `root`; a path whose real location leaves `root` is never
+  opened, measured or listed into, and the error names the link and its stored target, never the
+  host path (ADR-0006, amended 2026-12-12).
 - `Analyzer::parser_finished` (defaulted): called after each parser's records, in run order, so a
   join holds only the small side and streams the large one once the small side is complete.
 - `TriageSources::{inventory, with_inventory}` and `catalog::locate_files_in`: with an inventory
@@ -535,6 +539,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ContainerFs` turned every `metadata` failure into "maybe this path runs through a
+  container", then "Path not found": a permission refusal (a confined folder refusing a symlink
+  out of it) reached the caller without its reason. A `PermissionDenied` I/O error now passes
+  through.
 - A parser that panicked in `TriagePipeline::run` (the serial pipeline, which locked runs use)
   unwound through the whole run: no other parser ran and the caller wrote no summary or
   manifest. A panic in `can_parse`, `open`, a pull stream or a push drive is now caught and
