@@ -4,7 +4,7 @@
 - **Date:** 2026-11-28, revised and accepted 2026-11-29
 - **Amended by:** ADR-0007 (a plan's digest is computed over its canonical JSON); 2026-12-07
   (the engine names its local crates by commit); 2026-12-12 (confined folder sources, inputs
-  re-checked after the run)
+  re-checked after the run; the engine names its build and binary)
 
 ## Context
 A case is hundreds of files across triage collections and disk images. A plan
@@ -200,4 +200,35 @@ Limits:
 - Confinement checks a path when it is opened. A link swapped between that
   check and the open is a race on the examiner's own disk, outside this threat
   model.
+
+## Amendment (2026-12-12): the engine names its build and its binary
+
+The engine identity named `Cargo.lock` and each local crate's commit. The 0.14
+review listed what changes the code that runs without changing either: the
+compiler, the target, the profile and its options, the features, `RUSTFLAGS`;
+a patch given with `--config` on the command line (the identity read only
+config files, so it could name a clean checkout while compiling another);
+dependencies resolved without `--locked` (`cargo install`), while the shipped
+`Cargo.lock` is what the identity hashes; an edited registry source; a
+gitignored file compiled in.
+
+Decision:
+- **The engine names its build.** `engine.build`: `rustc -V`, the target
+  triple, the profile, the opt-level, debug assertions, the enabled features
+  and the sha256 of `RUSTFLAGS` (hashed: flags can hold host paths).
+- **The engine names its binary, and a lock runs only on it.** `engine.binary`
+  is the sha256 of the running executable, read once per process. A lock, a
+  seal's re-run and a verifier's re-run compare the whole engine, so they refuse
+  a different binary, which catches every difference above, seen or not.
+  A binary that cannot read itself records `unknown` and is not sealed.
+- **The unit of reproduction is the released binary.** A verifier re-runs a
+  seal with the binary it names: the release that binary came from, published
+  with its sha256. A locally built engine reproduces only its own runs until
+  release builds are bit-reproducible (pinned toolchain, `--remap-path-prefix`,
+  `--locked`), which is the release work's job.
+
+Consequences:
+- Locks and seals made before this amendment have no `build` or `binary`; they
+  no longer run (as with any engine change), and their files still verify.
+- `plan verify`'s `engine` check names the build and binary a re-run needs.
 
