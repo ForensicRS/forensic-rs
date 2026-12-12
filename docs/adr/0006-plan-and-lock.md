@@ -4,8 +4,8 @@
 - **Date:** 2026-11-28, revised and accepted 2026-11-29
 - **Amended by:** ADR-0007 (a plan's digest is computed over its canonical JSON); 2026-12-07
   (the engine names its local crates by commit); 2026-12-12 (confined folder sources, inputs
-  re-checked after the run; the engine names its build and binary); 2026-12-13
-  (confined folders resolve absolute links from the folder, as a chroot)
+  re-checked after the run; the engine names its build and binary; confined folders resolve
+  absolute links from the folder, as a chroot)
 
 ## Context
 A case is hundreds of files across triage collections and disk images. A plan
@@ -194,7 +194,7 @@ Decision:
   operating system follows no link of its own. The inventory still lists links
   as links. A lock over a folder with a refused link fails until the copy is
   fixed; a plain run reports the error and a finding, and parses nothing
-  through the link. (Amended 2026-12-13: absolute targets were refused at first,
+  through the link. (Absolute targets were refused at first,
   which on a UAC collection of an Ubuntu host lost `etc/localtime` and every
   enabled systemd unit.)
 - **Inputs are hashed again after the run.** A locked run re-hashes every input

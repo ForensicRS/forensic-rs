@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`/usr/lib/systemd/system/rsyslog.service` in a collected Linux root is the collection's own),
   and a `..` that climbs above `root` is refused with an error naming the link and its stored
   target, never the host path; a loop (more than `MAX_LINK_HOPS`) is an error. The file opened
-  is the resolved path (ADR-0006, amended 2026-12-12 and 2026-12-13).
+  is the resolved path (ADR-0006, amended 2026-12-12).
 - `Analyzer::parser_finished` (defaulted): called after each parser's records, in run order, so a
   join holds only the small side and streams the large one once the small side is complete.
 - `TriageSources::{inventory, with_inventory}` and `catalog::locate_files_in`: with an inventory
