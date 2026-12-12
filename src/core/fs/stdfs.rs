@@ -86,35 +86,40 @@ impl StdVirtualFS {
     }
 }
 
-/// The first symlink on `host`'s way out of `root`, as `relative/link -> stored target`: the
+/// The symlink that takes `host` out of `root`, as `relative/link -> stored target`: the
 /// evidence's own view of the escape, never the host path it resolves to (docs/adr/
-/// 0005-determinism-contract.md).
+/// 0005-determinism-contract.md). Only a link inside `root` whose target leaves it counts: a
+/// link above the folder (macOS's `/var -> /private/var`) or one that stays inside is not the
+/// escape.
 fn escaping_link(root: &std::path::Path, host: &std::path::Path) -> String {
     let mut prefix = std::path::PathBuf::new();
     for component in host.components() {
         prefix.push(component);
         let is_link = std::fs::symlink_metadata(&prefix).is_ok_and(|m| m.file_type().is_symlink());
-        if is_link {
-            let target = std::fs::read_link(&prefix)
-                .map(|t| t.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| "?".to_string());
-            let canonical_prefix = prefix
-                .parent()
-                .and_then(|p| std::fs::canonicalize(p).ok())
-                .map(|p| p.join(prefix.file_name().unwrap_or_default()));
-            let relative = canonical_prefix
-                .as_deref()
-                .and_then(|p| p.strip_prefix(root).ok())
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| {
-                    prefix
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned()
-                });
-            return format!("{relative} -> {target}");
+        if !is_link {
+            continue;
         }
+        let Some(parent) = prefix
+            .parent()
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .filter(|p| p.starts_with(root))
+        else {
+            continue;
+        };
+        let leaves = std::fs::canonicalize(&prefix).map_or(true, |real| !real.starts_with(root));
+        if !leaves {
+            continue;
+        }
+        let name = prefix.file_name().unwrap_or_default();
+        let relative = parent.join(name);
+        let relative = relative
+            .strip_prefix(root)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| name.to_string_lossy().into_owned());
+        let target = std::fs::read_link(&prefix)
+            .map(|t| t.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "?".to_string());
+        return format!("{relative} -> {target}");
     }
     "a path".to_string()
 }
@@ -299,7 +304,11 @@ mod tst {
         let base =
             std::env::temp_dir().join(format!("forensic_rs_stdfs_confined_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let (root, outside) = (base.join("evidence"), base.join("host"));
+        // The folder is reached through a symlinked parent, as every temp directory is on
+        // macOS (`/var -> /private/var`): that link is above the evidence, not an escape.
+        std::fs::create_dir_all(base.join("real")).unwrap();
+        symlink(base.join("real"), base.join("alias")).unwrap();
+        let (root, outside) = (base.join("alias").join("evidence"), base.join("host"));
         std::fs::create_dir_all(root.join("etc")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(root.join("etc/zone"), b"Europe/Madrid").unwrap();
