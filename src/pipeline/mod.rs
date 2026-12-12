@@ -11,11 +11,13 @@ pub mod sources;
 pub mod timeline;
 pub mod traits;
 
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use crate::{
     core::cancel::CancellationToken,
-    err::ForensicResult,
+    err::{ForensicError, ForensicResult},
     traits::forensic::{ArtifactParserFactory, ParserRun},
 };
 
@@ -240,12 +242,22 @@ impl TriagePipeline {
             let id = factory.descriptor().id.to_string();
 
             let ctx = ParseContext::new(sources, &self.context, &cancellation);
-            if !factory.can_parse(&ctx) {
+            // A parser that panics is one failed parser, not a failed run: every stage that runs
+            // parser code is caught, and the panic becomes that parser's error.
+            let opened = catch_unwind(AssertUnwindSafe(|| {
+                if factory.can_parse(&ctx) {
+                    Some(factory.open(&ctx))
+                } else {
+                    None
+                }
+            }))
+            .unwrap_or_else(|payload| Some(Err(panic_error(&id, "starting", payload))));
+            let Some(opened) = opened else {
                 result.parsers_skipped.push(id);
                 continue;
-            }
+            };
 
-            let run = match factory.open(&ctx) {
+            let run = match opened {
                 Ok(run) => run,
                 Err(e) => match self.error_action {
                     ErrorAction::Continue => {
@@ -286,12 +298,20 @@ impl TriagePipeline {
             );
 
             match run {
-                ParserRun::Pull(stream) => proc.drive_pull(stream),
-                ParserRun::Push(drive) => {
-                    if let Err(e) = drive(&mut proc) {
-                        proc.parser_error(e);
+                ParserRun::Pull(stream) => {
+                    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| proc.drive_pull(stream)))
+                    {
+                        proc.parser_error(panic_error(&id, "processing its records", payload));
                     }
                 }
+                ParserRun::Push(drive) => match catch_unwind(AssertUnwindSafe(|| drive(&mut proc)))
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => proc.parser_error(e),
+                    Err(payload) => {
+                        proc.parser_error(panic_error(&id, "processing its records", payload))
+                    }
+                },
             }
 
             // A hard failure (`ErrorAction::Halt`) aborts the whole run
@@ -346,6 +366,20 @@ impl TriagePipeline {
 
         Ok(result)
     }
+}
+
+/// A panic inside a parser's run as that parser's error, with the panic message when it carried
+/// one. "Processing its records" covers the enrichers, analyzers and sinks that handle them too.
+fn panic_error(parser: &str, stage: &str, payload: Box<dyn Any + Send>) -> ForensicError {
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|m| (*m).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".to_string());
+    ForensicError::other(
+        "pipeline",
+        format!("parser '{parser}' panicked while {stage}: {message}"),
+    )
 }
 
 #[cfg(test)]
@@ -514,6 +548,105 @@ mod tests {
         assert_eq!(result.items_processed, 2);
         assert_eq!(result.parsers_run.len(), 1);
         assert_eq!(result.parsers_run[0], "mock_parser");
+    }
+
+    /// Panics in the stage its `mode` names: `open`, the pull stream, or the push drive.
+    struct PanickingParser {
+        descriptor: crate::traits::forensic::ParserDescriptor,
+        mode: &'static str,
+    }
+
+    impl PanickingParser {
+        fn boxed(mode: &'static str) -> Arc<dyn crate::traits::forensic::ArtifactParserFactory> {
+            Arc::new(Self {
+                descriptor: crate::traits::forensic::ParserDescriptor::new(
+                    format!("panics_in_{mode}"),
+                    "Panicking parser",
+                    "Panics, for the isolation test",
+                    "0.0.1",
+                ),
+                mode,
+            })
+        }
+    }
+
+    impl crate::traits::forensic::ArtifactParserFactory for PanickingParser {
+        fn descriptor(&self) -> &crate::traits::forensic::ParserDescriptor {
+            &self.descriptor
+        }
+        fn open(&self, _ctx: &ParseContext<'_>) -> ForensicResult<ParserRun> {
+            let record = || {
+                Ok(ForensicData::new(
+                    "host1",
+                    Artifact::UNKNOWN,
+                    test_provenance_id(),
+                ))
+            };
+            match self.mode {
+                "open" => panic!("boom in open"),
+                "pull" => {
+                    let mut left = 2;
+                    Ok(ParserRun::Pull(Box::new(std::iter::from_fn(move || {
+                        left -= 1;
+                        if left == 0 {
+                            panic!("boom in the stream");
+                        }
+                        Some(record())
+                    }))))
+                }
+                _ => Ok(ParserRun::Push(Box::new(move |out| {
+                    out.emit(record());
+                    panic!("boom in the drive")
+                }))),
+            }
+        }
+    }
+
+    #[test]
+    fn a_panicking_parser_fails_alone_and_the_run_goes_on() {
+        let one_item = || {
+            vec![Ok(ForensicData::new(
+                "host1",
+                Artifact::UNKNOWN,
+                test_provenance_id(),
+            ))]
+        };
+        let mut pipeline = TriagePipeline::builder()
+            .parser(PanickingParser::boxed("open"))
+            .parser(PanickingParser::boxed("pull"))
+            .parser(PanickingParser::boxed("push"))
+            .parser(Arc::new(mock_parser(one_item(), Artifact::UNKNOWN).build()))
+            .build()
+            .unwrap();
+        let result = pipeline.run(&test_sources()).unwrap();
+        // The healthy parser still ran, and the records emitted before each panic were kept.
+        assert!(
+            result.parsers_run.iter().any(|p| p == "mock_parser"),
+            "{:?}",
+            result.parsers_run
+        );
+        assert_eq!(result.items_processed, 3);
+        assert_eq!(result.parsers_skipped, vec!["panics_in_open".to_string()]);
+        let messages: Vec<String> = result.errors.iter().map(|e| e.to_string()).collect();
+        for (parser, stage, message) in [
+            ("panics_in_open", "starting", "boom in open"),
+            (
+                "panics_in_pull",
+                "processing its records",
+                "boom in the stream",
+            ),
+            (
+                "panics_in_push",
+                "processing its records",
+                "boom in the drive",
+            ),
+        ] {
+            let expected = format!("parser '{parser}' panicked while {stage}: {message}");
+            assert!(
+                messages.iter().any(|m| m.contains(&expected)),
+                "{expected} not in {messages:?}"
+            );
+        }
     }
 
     #[test]

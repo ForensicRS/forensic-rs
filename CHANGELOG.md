@@ -535,6 +535,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A parser that panicked in `TriagePipeline::run` (the serial pipeline, which locked runs use)
+  unwound through the whole run: no other parser ran and the caller wrote no summary or
+  manifest. A panic in `can_parse`, `open`, a pull stream or a push drive is now caught and
+  becomes that parser's error ("parser 'x' panicked while …"), routed like any parser failure;
+  the records it emitted before panicking are kept. `ParallelPipeline` already caught panics per
+  task. A stack overflow, an allocation failure or a hang is not a panic and still stops the run.
+
 - `xpress_huff` ignored the 32-bit match length that a 16-bit length of 0 announces ([MS-XCA]
   2.2.4), so such a match was decoded as 3 bytes, and a match was cut to the output size only
   after it had been written out. It now reads the 32-bit length, rejects a length under 15, and
