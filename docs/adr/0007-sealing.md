@@ -2,7 +2,8 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-28, revised and accepted 2026-11-29
-- **Amended by:** ADR-0009 (a seal of a run gated on an approval follows that approval)
+- **Amended by:** ADR-0009 (a seal of a run gated on an approval follows that approval);
+  2026-12-12 (a signature follows a re-run; duplicate members are refused)
 
 ## Context
 A reproducible result is only useful as evidence if nobody can change the
@@ -103,3 +104,49 @@ Deferred:
 - moving the plan/lock model and executor from frnsc-pipeline into frnsc-plan
   (ADR-0002);
 - `frnsc-plan` gaining its own CLI.
+
+## Amendment (2026-12-12): a signature follows a re-run
+
+The 0.14 review showed a seal that verified every check over outputs that were
+not the engine's: a finding appended to `findings.jsonl`, the manifest hash
+updated, the run sealed with a fresh key. `seal` checked only that the files on
+disk held together, and the engine identity it signs is copied from the lock,
+so nothing the engine itself produced was ever compared. Verifying "without AI
+or network" proved that a key holder signed these bytes; only the optional
+re-run proved they follow from the evidence. The review also showed a plan file
+with a member named twice (a decoy `tasks` above the real one) digesting to the
+sealed plan, because the parser kept the last.
+
+Decision:
+- **A seal or co-signature is signed only after a re-run.** `plan seal` and
+  `plan cosign` take the evidence and re-run the lock over it (through the same
+  approval gate, for a gated run). frnsc-plan cannot run the engine, so the
+  engine hands it a `Reproduction`, the sha256 of the new `manifest.json`, and
+  `seal` and `cosign` refuse to sign unless it is the run's own manifest. The
+  cost is one run; on the Unizar W10-PC5 triage, about 17 s.
+- **`seal_version` 2 means "signed after a re-run".** Every new seal is
+  version 2; version 1 seals are still read and verified, and reported as
+  signed without a re-run (`Statement::reproduced_at_seal`). No field was
+  added: the version is the claim.
+- **Two verdicts.** `plan verify` without `--evidence` reports INTEGRITY
+  VERIFIED: the files are the ones a trusted key sealed, and the analysis was
+  not reproduced there. With `--evidence` and the re-run passing, it reports
+  REPRODUCED. The talk and the docs say "anyone can reproduce" only of the
+  second.
+- **Duplicate members are refused.** The canonical parser rejects an object
+  that names a member twice, at any depth, so a plan, approval or statement
+  with one has no digest.
+
+What a seal proves, now:
+- the holder of a trusted key signed this plan, lock and manifest, and every
+  output on disk is the one the manifest names;
+- before signing, that key holder re-ran the lock over the evidence and got the
+  same manifest (version 2). That is their statement: a verifier who does not
+  take it re-runs the lock with `--evidence`;
+- it does not prove when (no timestamp), that a person rather than whoever held
+  the key signed it, the model or prompt the proposer declared, or any
+  conclusion drawn from the records;
+- "reproduced" means the same bytes from the same engine build (`engine`
+  check), serially, over evidence that did not change between lock and run
+  (ADR-0006, amended 2026-12-12).
+
