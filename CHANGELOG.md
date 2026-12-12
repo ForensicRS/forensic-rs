@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `PipelineResult::parser_stats`: each parser's records, findings and errors, an entry for every
+  parser that ran (zero records included) or failed to start, so a parser that read nothing is
+  visible. `TaskStats` gains `errors_total` (also counted per task by `ParallelPipeline`) and is
+  `#[non_exhaustive]`.
 - `StdVirtualFS::confined_to(root)`: a host filesystem for a folder of evidence. A symlink is
   followed while it resolves inside `root`; a path whose real location leaves `root` is never
   opened, measured or listed into, and the error names the link and its stored target, never the
@@ -183,6 +187,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** a parser whose `open` fails or panics is listed in the new
+  `PipelineResult::parsers_failed`, no longer in `parsers_skipped`, which now means only that
+  `can_parse` declined.
 - **Breaking (output):** the inventory records no size for a directory (`InventoryEntry::size`
   is `None`), and `core.container_inventory` no longer emits a container's own `file.created` and
   `file.accessed`; member records keep theirs. Both were facts about the examiner's filesystem,

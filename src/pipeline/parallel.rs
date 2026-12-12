@@ -176,13 +176,19 @@ pub trait ParallelPipelineTask: Send + 'static {
 // Task statistics / result types
 // ============================================================
 
-/// Per-task item and finding counts, included in [`ParallelPipelineResult`].
-#[derive(Debug, Default, Clone)]
+/// Per-task (or, in [`super::PipelineResult`], per-parser) item, finding and error counts.
+///
+/// A task that ran and produced nothing has an entry with zero items: "ran, empty" is told
+/// apart from "did not run" by the entry being there.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TaskStats {
     /// `ForensicData` records produced by this task.
     pub items_processed: u64,
     /// `Finding`s produced by this task's analyzers.
     pub findings_count: u64,
+    /// Errors this task reported, kept or not.
+    pub errors_total: u64,
 }
 
 /// Summary of a completed parallel pipeline run.
@@ -945,10 +951,17 @@ impl ParallelPipeline {
                     }
                 }
                 PipelineEvent::TaskError { task, error } => {
+                    result
+                        .task_stats
+                        .entry(task.clone())
+                        .or_default()
+                        .errors_total += 1;
                     result.errors.push((task, error));
                 }
-                PipelineEvent::TaskErrorsDropped { by_kind, .. } => {
+                PipelineEvent::TaskErrorsDropped { task, by_kind } => {
+                    let stats = result.task_stats.entry(task).or_default();
                     for (kind, n) in by_kind {
+                        stats.errors_total += n;
                         result.errors.record_dropped(kind, n);
                     }
                 }
@@ -1431,6 +1444,10 @@ mod tests {
         assert!(!result.errors.is_empty());
         // Both tasks still complete (TaskDone is sent even after init failure).
         assert_eq!(result.tasks_run.len(), 2);
+        // And the error is counted against the task that reported it.
+        assert_eq!(result.task_stats["failing"].errors_total, 1);
+        assert_eq!(result.task_stats["failing"].items_processed, 0);
+        assert_eq!(result.task_stats["good"].errors_total, 0);
     }
 
     #[test]

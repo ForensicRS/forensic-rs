@@ -24,6 +24,7 @@ use crate::{
 use self::{
     context::{ParseContext, TriageContext},
     finding::{AnomalyTally, Finding},
+    parallel::TaskStats,
     processor::{RecordProcessor, SinkDestination},
     registry::ParserRegistry,
     sources::TriageSources,
@@ -47,6 +48,12 @@ pub struct PipelineResult {
     pub parsers_run: Vec<String>,
     /// Names of parsers that were skipped (can_parse returned false).
     pub parsers_skipped: Vec<String>,
+    /// Names of parsers that failed to start (`open` returned an error or panicked). Each one's
+    /// error is in [`Self::errors`] and its [`Self::parser_stats`] entry.
+    pub parsers_failed: Vec<String>,
+    /// Per parser that ran or failed to start: its records, findings and errors. A parser that
+    /// ran and produced nothing has an entry with zero records, so an empty parser is visible.
+    pub parser_stats: std::collections::BTreeMap<String, TaskStats>,
     /// Total ForensicData items processed.
     pub items_processed: u64,
     /// Total findings generated.
@@ -270,7 +277,12 @@ impl TriagePipeline {
                             }
                         }
                         result.errors.push(e);
-                        result.parsers_skipped.push(id);
+                        result
+                            .parser_stats
+                            .entry(id.clone())
+                            .or_default()
+                            .errors_total += 1;
+                        result.parsers_failed.push(id);
                         continue;
                     }
                     ErrorAction::Halt => return Err(e),
@@ -328,6 +340,10 @@ impl TriagePipeline {
             proc.flush_tally();
             let outcome = proc.finish();
 
+            let stats = result.parser_stats.entry(id.clone()).or_default();
+            stats.items_processed += outcome.items;
+            stats.findings_count += outcome.findings;
+            stats.errors_total += outcome.errors.total();
             result.parsers_run.push(id);
             result.items_processed += outcome.items;
             result.findings_count += outcome.findings;
@@ -626,7 +642,21 @@ mod tests {
             result.parsers_run
         );
         assert_eq!(result.items_processed, 3);
-        assert_eq!(result.parsers_skipped, vec!["panics_in_open".to_string()]);
+        assert!(
+            result.parsers_skipped.is_empty(),
+            "{:?}",
+            result.parsers_skipped
+        );
+        assert_eq!(result.parsers_failed, vec!["panics_in_open".to_string()]);
+        // Every parser that ran or failed has its counts; the one that failed to start has its
+        // error and no records.
+        assert_eq!(result.parser_stats.len(), 4);
+        assert_eq!(result.parser_stats["panics_in_open"].items_processed, 0);
+        assert_eq!(result.parser_stats["panics_in_open"].errors_total, 1);
+        assert_eq!(result.parser_stats["panics_in_pull"].items_processed, 1);
+        assert_eq!(result.parser_stats["panics_in_pull"].errors_total, 1);
+        assert_eq!(result.parser_stats["mock_parser"].items_processed, 1);
+        assert_eq!(result.parser_stats["mock_parser"].errors_total, 0);
         let messages: Vec<String> = result.errors.iter().map(|e| e.to_string()).collect();
         for (parser, stage, message) in [
             ("panics_in_open", "starting", "boom in open"),
@@ -679,6 +709,21 @@ mod tests {
         let result = pipeline.run(&sources).unwrap();
         assert_eq!(result.items_processed, 0);
         assert_eq!(result.parsers_skipped.len(), 1);
+        assert!(
+            result.parser_stats.is_empty(),
+            "a skipped parser did not run"
+        );
+    }
+
+    #[test]
+    fn a_parser_that_runs_and_emits_nothing_has_zero_counts() {
+        let mut pipeline = TriagePipeline::builder()
+            .parser(Arc::new(mock_parser(vec![], Artifact::UNKNOWN).build()))
+            .build()
+            .unwrap();
+        let result = pipeline.run(&test_sources()).unwrap();
+        assert_eq!(result.parsers_run, ["mock_parser"]);
+        assert_eq!(result.parser_stats["mock_parser"], TaskStats::default());
     }
 
     #[test]
