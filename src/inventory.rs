@@ -64,6 +64,14 @@ pub struct InventoryEntry {
     pub format: Option<String>,
     /// How strongly: `Weak`, `Strong` or `Exact`.
     pub format_score: Option<String>,
+    /// A symlink's target as the evidence stores it ([`FileSystem::read_link`]), so the
+    /// inventory's digest covers what each link points at; left out of the serialized entry
+    /// otherwise, which keeps the inventory of a source without links unchanged.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub link_target: Option<String>,
 }
 
 impl InventoryEntry {
@@ -215,7 +223,16 @@ impl<'a> InventoryBuilder<'a> {
                 attributes: metadata.as_ref().map_or(0, |m| m.attributes.bits()),
                 format: None,
                 format_score: None,
+                link_target: None,
             };
+            if kind == EntryKind::Symlink {
+                match vfs.read_link(&entry.path) {
+                    Ok(target) => record.link_target = Some(target.as_str().to_string()),
+                    // A backend that lists links but cannot read them: nothing to record.
+                    Err(e) if e.is_unsupported() => {}
+                    Err(_) => stats.errors += 1,
+                }
+            }
             if kind == EntryKind::File
                 && let Some(resolver) = self.resolver
             {
@@ -380,6 +397,47 @@ mod tests {
             directories.iter().all(|e| e.size.is_none()),
             "{directories:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_inventoried_with_its_stored_target() {
+        use crate::core::fs::{ChRootFileSystem, StdVirtualFS};
+
+        let base =
+            std::env::temp_dir().join(format!("forensic_rs_inv_links_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("etc")).unwrap();
+        std::fs::write(base.join("etc/hosts"), b"127.0.0.1").unwrap();
+        std::os::unix::fs::symlink("/dev/null", base.join("etc/masked.service")).unwrap();
+        let root = base.to_string_lossy().into_owned();
+        let vfs: Arc<dyn FileSystem> = Arc::new(ChRootFileSystem::new(
+            root.as_str(),
+            Arc::new(StdVirtualFS::confined_to(&root).unwrap()),
+        ));
+        let mut inventory = MemoryInventory::new();
+        let stats = InventoryBuilder::new().build(&vfs, &mut inventory).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+
+        assert_eq!((stats.symlinks, stats.errors), (1, 0));
+        let entries: Vec<InventoryEntry> = inventory.entries().map(|e| e.unwrap()).collect();
+        let target = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e.path.ends_with(name))
+                .map(|e| e.link_target.clone())
+        };
+        assert_eq!(
+            target("masked.service"),
+            Some(Some("/dev/null".to_string()))
+        );
+        assert_eq!(target("hosts"), Some(None));
+        #[cfg(feature = "serde")]
+        {
+            let hosts = entries.iter().find(|e| e.path.ends_with("hosts")).unwrap();
+            let json = serde_json::to_string(hosts).unwrap();
+            assert!(!json.contains("link_target"), "{json}");
+        }
     }
 
     #[test]

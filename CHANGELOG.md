@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `FileSystem::read_link` (defaulted to `unsupported`): the target stored in a symlink, as the
+  evidence records it, never resolved. `StdVirtualFS` implements it (a confined one resolves only
+  the link's parent, inside the root) and every view over another filesystem passes it through,
+  so a parser can tell a systemd unit masked with a link to `/dev/null` from a missing file.
+  `InventoryEntry::link_target` records each link's target, so the inventory digest covers where
+  every link points.
 - `PipelineResult::parser_stats`: each parser's records, findings and errors, an entry for every
   parser that ran (zero records included) or failed to start, so a parser that read nothing is
   visible. `TaskStats` gains `errors_total` (also counted per task by `ParallelPipeline`) and is
@@ -193,6 +199,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** a parser whose `open` fails or panics is listed in the new
   `PipelineResult::parsers_failed`, no longer in `parsers_skipped`, which now means only that
   `can_parse` declined.
+- **Breaking (output):** the inventory of a source holding symlinks records each one's target
+  (`link_target`), so its digest differs from before and a lock made earlier for such a source
+  must be made again. A source with no links keeps its digest.
 - **Breaking (output):** the inventory records no size for a directory (`InventoryEntry::size`
   is `None`), and `core.container_inventory` no longer emits a container's own `file.created` and
   `file.accessed`; member records keep theirs. Both were facts about the examiner's filesystem,

@@ -68,6 +68,13 @@ impl FileSystem for MountTable {
         fs.metadata(Self::relative_path(path, prefix.as_path()).as_path())
     }
 
+    fn read_link(&self, path: &FPath) -> ForensicResult<FPathBuf> {
+        let (prefix, fs) = self
+            .resolve(path)
+            .ok_or_else(|| ForensicError::path_not_found(path.to_string()))?;
+        fs.read_link(Self::relative_path(path, prefix.as_path()).as_path())
+    }
+
     fn read_dir(
         &self,
         path: &FPath,
@@ -143,6 +150,19 @@ impl FileSystem for OverlayFs {
         for layer in &self.layers {
             if let Ok(m) = layer.metadata(path) {
                 return Ok(m);
+            }
+        }
+        Err(ForensicError::path_not_found(path.to_string()))
+    }
+
+    /// From the first layer that holds `path`: as a link (even a dangling one, which
+    /// `metadata` cannot see), or as anything else, whose own error stands.
+    fn read_link(&self, path: &FPath) -> ForensicResult<FPathBuf> {
+        for layer in &self.layers {
+            match layer.read_link(path) {
+                Ok(target) => return Ok(target),
+                Err(e) if layer.metadata(path).is_ok() => return Err(e),
+                Err(_) => {}
             }
         }
         Err(ForensicError::path_not_found(path.to_string()))

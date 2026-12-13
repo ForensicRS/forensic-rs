@@ -370,6 +370,34 @@ impl FileSystem for StdVirtualFS {
     fn source(&self) -> SourceKind {
         SourceKind::Live
     }
+
+    /// The link itself is read, never followed; its parent resolves as [`open`](Self::open)
+    /// resolves it (inside the root, when confined). The target comes back as stored, so an
+    /// absolute target names a path of the evidence, not of the host.
+    fn read_link(&self, path: &FPath) -> ForensicResult<FPathBuf> {
+        let host = path.to_std_path();
+        let link = match &self.root {
+            None => host,
+            Some(_) => {
+                let (Some(parent), Some(name)) = (host.parent(), host.file_name()) else {
+                    return Err(ForensicError::io_error(
+                        ErrorKind::InvalidInput,
+                        format!("{path} names no link"),
+                    ));
+                };
+                let parent = parent.to_string_lossy();
+                self.checked(FPath::new(&parent))?.join(name)
+            }
+        };
+        if !std::fs::symlink_metadata(&link)?.file_type().is_symlink() {
+            return Err(ForensicError::io_error(
+                ErrorKind::InvalidInput,
+                format!("{path} is not a symlink"),
+            ));
+        }
+        let target = std::fs::read_link(&link)?;
+        Ok(FPathBuf::from(target.to_string_lossy().into_owned()))
+    }
 }
 
 #[cfg(test)]
@@ -485,6 +513,31 @@ mod tst {
             kinds.contains(&("passwd".to_string(), VFileType::Symlink)),
             "{kinds:?}"
         );
+        // A link's target reads back as stored, absolute or relative, even when it resolves
+        // to nothing or out of the folder; a plain file is not a link.
+        let link = |p: &str| {
+            fs.read_link(FPath::new(&at(p)))
+                .map(|t| t.as_str().to_string())
+        };
+        assert_eq!(link("etc/localtime").unwrap(), "../usr/share/zoneinfo/UTC");
+        // `..` after a link climbs from where the link led (`usr/lib/systemd/system`), as
+        // Linux resolves it: four levels to the root.
+        assert_eq!(
+            link("lib/systemd/system/../../../../etc/systemd/system/syslog.service").unwrap(),
+            "/usr/lib/systemd/system/rsyslog.service"
+        );
+        assert_eq!(link("hostdir").unwrap(), "../../host");
+        assert_eq!(link("loop-a").unwrap(), "loop-b");
+        let error = link("usr/share/zoneinfo/UTC")
+            .expect_err("not a link")
+            .to_string();
+        assert!(error.contains("not a symlink"), "{error}");
+        assert!(link("etc/missing").is_err());
+        assert!(
+            link("hostdir/secret").is_err(),
+            "its parent leaves the folder"
+        );
+
         // Unconfined, the host is reachable as before.
         assert_eq!(
             StdVirtualFS::new()

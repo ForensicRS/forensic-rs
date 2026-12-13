@@ -75,6 +75,11 @@ impl FileSystem for AuthorizedVirtualFileSystem {
         self.inner.metadata(path)
     }
 
+    fn read_link(&self, path: &FPath) -> ForensicResult<crate::core::path::FPathBuf> {
+        self.ensure_path(Some(path))?;
+        self.inner.read_link(path)
+    }
+
     fn read_dir(
         &self,
         path: &FPath,

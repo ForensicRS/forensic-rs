@@ -315,6 +315,21 @@ pub trait FileSystem: Send + Sync {
     fn source(&self) -> SourceKind;
 
     // --- defaulted: override only if applicable ---
+    /// The target stored in the symbolic link at `path`, exactly as the evidence records it:
+    /// never resolved and never checked to exist. A masked systemd unit links to `/dev/null`,
+    /// which a collection rarely holds; the target is still the answer. Links among the
+    /// components before the last are resolved as [`open`](Self::open) resolves them.
+    ///
+    /// A path that exists but is not a link is an `InvalidInput` I/O error. The default is
+    /// [`ForensicError::unsupported`](crate::err::ForensicError::unsupported): a backend with no
+    /// links. A view over another filesystem passes the call through.
+    fn read_link(&self, path: &FPath) -> ForensicResult<FPathBuf> {
+        let _ = path;
+        Err(crate::err::ForensicError::unsupported(
+            "read_link",
+            "this filesystem has no symbolic links",
+        ))
+    }
     fn case_sensitivity(&self) -> CaseSensitivity {
         CaseSensitivity::Insensitive
     }

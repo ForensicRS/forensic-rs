@@ -124,6 +124,10 @@ impl FileSystem for ChRootFileSystem {
         self.fs.metadata(self.resolve(path).as_path())
     }
 
+    fn read_link(&self, path: &FPath) -> ForensicResult<FPathBuf> {
+        self.fs.read_link(self.resolve(path).as_path())
+    }
+
     fn read_dir(
         &self,
         path: &FPath,

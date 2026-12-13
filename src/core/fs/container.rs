@@ -389,6 +389,18 @@ impl FileSystem for ContainerFs {
         fs.metadata(inner.as_path())
     }
 
+    fn read_link(&self, path: &FPath) -> ForensicResult<FPathBuf> {
+        match self.base.read_link(path) {
+            Ok(target) => Ok(target),
+            // The path is on the base, and not a link there: that answer stands.
+            Err(e) if self.base.metadata(path).is_ok() => Err(e),
+            Err(e) => match self.resolve_chain(path, false) {
+                Ok((fs, inner, _locator)) => fs.read_link(inner.as_path()),
+                Err(_) => Err(e),
+            },
+        }
+    }
+
     fn read_dir(
         &self,
         path: &FPath,

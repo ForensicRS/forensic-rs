@@ -5,7 +5,8 @@
 - **Amended by:** ADR-0007 (a plan's digest is computed over its canonical JSON); 2026-12-07
   (the engine names its local crates by commit); 2026-12-12 (confined folder sources, inputs
   re-checked after the run; the engine names its build and binary; confined folders resolve
-  absolute links from the folder, as a chroot)
+  absolute links from the folder, as a chroot); 2026-12-13 (the inventory records link
+  targets)
 
 ## Context
 A case is hundreds of files across triage collections and disk images. A plan
@@ -78,8 +79,9 @@ is stable (ADR-0002). forensic-rs did not change for it.
     an inventory digest, or any input's size or sha256.
   - **It reads only what the lock names.** The parsers run serially over a view
     of each source (`LockedFs`):
-    - listings and metadata pass through, because the verified inventory
-      digest already fixes every path, kind and size;
+    - listings, metadata and link targets (`read_link`) pass through, because
+      the verified inventory digest already fixes every path, kind, size and
+      the target stored in every link (amended 2026-12-13);
     - opening an existing file the lock does not name is refused as "not found",
       counted, and reported (the run summary, and one `ReadOutsideLock`
       finding);
@@ -192,7 +194,9 @@ Decision:
   the link and its stored target, never a host path; more than 40 links on one
   path (a loop) is an error too. The file opened is the resolved path, so the
   operating system follows no link of its own. The inventory still lists links
-  as links. A lock over a folder with a refused link fails until the copy is
+  as links, and since 2026-12-13 records each link's stored target: a parser
+  may ask `FileSystem::read_link` for it (a systemd unit linked to `/dev/null`
+  is masked, not missing), and the digest must fix what it answers. A lock over a folder with a refused link fails until the copy is
   fixed; a plain run reports the error and a finding, and parses nothing
   through the link. (Absolute targets were refused at first,
   which on a UAC collection of an Ubuntu host lost `etc/localtime` and every
