@@ -27,3 +27,4 @@ it.
 | [0008](0008-bounded-memory.md) | Resident memory does not scale with the evidence | accepted |
 | [0009](0009-approval.md) | Approving a lock before it runs | accepted |
 | [0010](0010-mcp-forensic-mode.md) | MCP forensic mode | accepted |
+| [0011](0011-plan-v2-questions.md) | Plan v2: the plan carries the question, and the seal covers the analysis | proposed |
