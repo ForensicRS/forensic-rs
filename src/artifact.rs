@@ -163,6 +163,8 @@ pub enum WindowsArtifacts {
     I30,
     /// NTFS change journal (`$Extend\$UsnJrnl:$J`)
     UsnJrnl,
+    /// NTFS transaction log (`$LogFile`)
+    LogFile,
     /// NTFS security descriptor stream (`$Secure:$SDS`)
     Secure,
     #[default]
@@ -487,6 +489,7 @@ impl std::fmt::Display for WindowsArtifacts {
             WindowsArtifacts::Timeline => write!(f, "Timeline"),
             WindowsArtifacts::I30 => write!(f, "I30"),
             WindowsArtifacts::UsnJrnl => write!(f, "UsnJrnl"),
+            WindowsArtifacts::LogFile => write!(f, "LogFile"),
             WindowsArtifacts::Secure => write!(f, "Secure"),
             WindowsArtifacts::Unknown => write!(f, "Unknown"),
         }
@@ -910,6 +913,7 @@ pub fn windows_artifacts_from_str(txt: &str) -> WindowsArtifacts {
         "Timeline" => WindowsArtifacts::Timeline,
         "I30" => WindowsArtifacts::I30,
         "UsnJrnl" => WindowsArtifacts::UsnJrnl,
+        "LogFile" => WindowsArtifacts::LogFile,
         "Secure" => WindowsArtifacts::Secure,
         _ => WindowsArtifacts::Other(txt.to_string()),
     }
@@ -1107,6 +1111,7 @@ mod tests {
         roundtrip(Artifact::from(WindowsArtifacts::Timeline));
         roundtrip(Artifact::from(WindowsArtifacts::I30));
         roundtrip(Artifact::from(WindowsArtifacts::UsnJrnl));
+        roundtrip(Artifact::from(WindowsArtifacts::LogFile));
         roundtrip(Artifact::from(WindowsArtifacts::Secure));
         roundtrip(Artifact::from(WindowsArtifacts::Unknown));
         roundtrip(Artifact::from(WindowsArtifacts::Other(

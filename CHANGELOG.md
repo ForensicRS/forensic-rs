@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `WindowsArtifacts::LogFile` for the NTFS transaction log (`$LogFile`), next to `UsnJrnl`.
 - `FileSystem::read_link` (defaulted to `unsupported`): the target stored in a symlink, as the
   evidence records it, never resolved. `StdVirtualFS` implements it (a confined one resolves only
   the link's parent, inside the root) and every view over another filesystem passes it through,
