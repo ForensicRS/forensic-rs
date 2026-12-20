@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `MemoryImage::source_key` (defaulted to `None`): the capture's own `SourceKey`, so a parser mints
+  memory records from the capture and not from a placeholder. `TestingMemoryImage::with_source_key`.
+  `HostProfile::resolve_from_context` uses it when the run's acquisition is memory, instead of a
+  `SourceKey::Live` that named no machine's registry.
+- `dictionary::{MEMORY_THREAD_CREATE_TIME, MEMORY_THREAD_EXIT_TIME, MEMORY_MODULE_LOAD_TIME,
+  MEMORY_HIVE_LAST_WRITE, MEMORY_CAPTURE_TIME}`: names for the memory times ECS lacks.
+- `core::escape` (`escape_segment`, `unescape_segment`, `qualified`, `reorders_or_hides`,
+  `MAX_SEGMENT_LEN`): one way for every backend that lists guest-named entries to write a guest name
+  as a path segment. Separators, `%`, glob characters, control and bidi-reordering characters and a
+  whole name of `.`/`..` are percent-encoded; an over-long name is cut and carries a `%~<hex>`
+  qualifier.
+- `Registry::{keys_partial_raw, values_partial_raw}` (defaulted over the lazy iterators),
+  `RegKey::{keys_partial, values_partial}` and `OwnedRegKey`'s, returning `Listing`: the entries that
+  could be read, the first `MAX_LISTING_ERRORS` errors of the rest and how many there were. A
+  partial listing is not proof of absence.
 - `WindowsArtifacts::LogFile` for the NTFS transaction log (`$LogFile`), next to `UsnJrnl`.
 - `FileSystem::read_link` (defaulted to `unsupported`): the target stored in a symlink, as the
   evidence records it, never resolved. `StdVirtualFS` implements it (a confined one resolves only

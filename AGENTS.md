@@ -90,6 +90,7 @@ src/
     protocol.rs       — BridgeRequest enum (ListProviders, Children, Read, Metadata, Actions, Shutdown)
   core/
     cancel.rs         — CancellationToken (cooperative cancellation for providers, parsers, pipelines)
+    escape.rs         — escape_segment, unescape_segment, qualified, GuestSegment, EscapeError: guest names as `/`-path segments (percent-encoding of separators, glob and control/bidi characters, `.`/`..`; long names cut with a `%~<hex>` qualifier)
     path.rs           — FPath, FPathBuf: `/`-normalized, drive-aware, case-preserving evidence paths (replace std::path::Path/PathBuf in FileSystem/Registry APIs)
     locator.rs        — EvidenceLocator, LocatorSegment: structured, typed chain of hops through nested containers (no FromStr, by design)
     limits.rs         — Limits, LimitExceeded, SpillStore, MemorySpillStore: resource budgets for hostile/untrusted evidence containers
@@ -533,6 +534,8 @@ so they work on any backend.
   `TriageSourcesBuilder::registry`, and `Registry::hive_source` names the hive in each key's
   provenance. Files recovered from memory are `MemoryImage::as_files` (owned), a run's `vfs`
   the same way; they are sparse (holes read as zeros, `SPARSE`, `allocated_size`).
+  `MemoryImage::source_key` is the capture's own source (its file or hash): parsers mint memory
+  records from it, and `HostProfile::resolve_from_context` uses it for a memory-only run.
   Memory records carry where they were read from (`memory.space`, `memory.va`, `memory.pa`);
   a timeline of them uses `TimelineRecordSink::with_locus(memory::record_locus)`, or every
   record of a capture (one source) is one event.
