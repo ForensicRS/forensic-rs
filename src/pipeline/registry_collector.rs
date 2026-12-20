@@ -17,7 +17,8 @@ use crate::catalog::{ArtifactCatalog, ArtifactSource, Os, expand};
 use crate::data::ForensicData;
 use crate::dictionary::{
     ARTIFACT_DEFINITION, REGISTRY_DATA_BYTES, REGISTRY_DATA_STRINGS, REGISTRY_DATA_TYPE,
-    REGISTRY_HIVE, REGISTRY_KEY, REGISTRY_KEY_LAST_WRITE, REGISTRY_PATH, REGISTRY_VALUE, USER_ID,
+    REGISTRY_HIVE, REGISTRY_KEY, REGISTRY_KEY_CELL, REGISTRY_KEY_LAST_WRITE, REGISTRY_PATH,
+    REGISTRY_VALUE, USER_ID,
 };
 use crate::err::{ForensicError, ForensicResult};
 use crate::field::{Field, Text};
@@ -51,6 +52,7 @@ pub const FIELDS: &[FieldSpec] = &[
     // Base64 text, as ECS defines `registry.data.bytes`.
     FieldSpec::optional(REGISTRY_DATA_BYTES, FieldType::Text),
     FieldSpec::optional(REGISTRY_KEY_LAST_WRITE, FieldType::Date),
+    FieldSpec::optional(REGISTRY_KEY_CELL, FieldType::Integer),
 ];
 
 /// Emits one [`ForensicData`] per registry value the run's catalog names, and one per named key
@@ -211,9 +213,13 @@ impl ArtifactParserFactory for RegistryCollector {
                         None
                     }
                 };
+                let cell = opened.key_cell();
                 let stamp = |mut data: ForensicData| {
                     if let Some(ts) = last_write {
                         data.set(REGISTRY_KEY_LAST_WRITE, ts);
+                    }
+                    if let Some(cell) = cell {
+                        data.set(REGISTRY_KEY_CELL, u64::from(cell));
                     }
                     Ok(data)
                 };
@@ -719,6 +725,9 @@ mod tests {
         fn hive_source(&self, _key: &RawKey) -> Option<SourceKey> {
             Some(SourceKey::Path("/evidence/host7.raw#hive@ffff8001".into()))
         }
+        fn key_cell(&self, _key: &RawKey) -> Option<u32> {
+            Some(0x2c40)
+        }
     }
 
     #[test]
@@ -746,6 +755,13 @@ mod tests {
             };
             assert_eq!(hive, "/evidence/host7.raw#hive@ffff8001");
             assert!(key.starts_with(path.as_str()), "{key} from {path}");
+            assert_eq!(
+                crate::memory::record_locus(record),
+                crate::provenance::Locus::Hive {
+                    cell: 0x2c40,
+                    value_index: 0
+                }
+            );
         }
     }
 

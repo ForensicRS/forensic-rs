@@ -1,7 +1,7 @@
 //! The [`Locus`] of a memory record exported as [`ForensicData`].
 
 use crate::data::ForensicData;
-use crate::dictionary::{MEMORY_PA, MEMORY_SPACE, MEMORY_VA};
+use crate::dictionary::{MEMORY_PA, MEMORY_SPACE, MEMORY_VA, REGISTRY_KEY_CELL};
 use crate::field::Field;
 use crate::provenance::Locus;
 
@@ -18,7 +18,8 @@ fn address(data: &ForensicData, name: &str) -> Option<u64> {
 }
 
 /// Where a memory record was read from: [`Locus::Memory`] from its `memory.space` and
-/// `memory.va`, else [`Locus::Physical`] from `memory.pa`, else [`Locus::Api`] (no byte locus: an
+/// `memory.va`, else [`Locus::Physical`] from `memory.pa`, else [`Locus::Hive`] from
+/// `registry.key.cell` (a key read from a hive), else [`Locus::Api`] (no byte locus: an
 /// OS fact, a value assembled from several structures).
 ///
 /// For [`TimelineRecordSink::with_locus`](crate::pipeline::timeline::TimelineRecordSink::with_locus):
@@ -29,7 +30,14 @@ pub fn record_locus(data: &ForensicData) -> Locus {
     match (space, address(data, MEMORY_VA), address(data, MEMORY_PA)) {
         (Some(space), Some(va), _) => Locus::Memory { space, va },
         (_, _, Some(pa)) => Locus::Physical { pa },
-        _ => Locus::Api,
+        // A registry key read from a hive: its cell, relative to the hive in the record's source.
+        _ => match address(data, REGISTRY_KEY_CELL).and_then(|c| u32::try_from(c).ok()) {
+            Some(cell) => Locus::Hive {
+                cell,
+                value_index: 0,
+            },
+            None => Locus::Api,
+        },
     }
 }
 

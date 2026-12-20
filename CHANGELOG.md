@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.14.0] - Unreleased
 
 ### Added
+- `Registry::key_cell` / `RegKey::key_cell`: the key's cell offset in its hive (`None` by default). `RegistryCollector` exports it as `registry.key.cell` (`dictionary::REGISTRY_KEY_CELL`) and `memory::record_locus` reads it back as `Locus::Hive { cell, value_index: 0 }`.
 
 - `MemoryImage::source_key` (defaulted to `None`): the capture's own `SourceKey`, so a parser mints
   memory records from the capture and not from a placeholder. `TestingMemoryImage::with_source_key`.

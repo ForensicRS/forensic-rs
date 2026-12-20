@@ -113,6 +113,10 @@ pub const REGISTRY_DATA_BYTES: &str = "registry.data.bytes";
 /// The key's last-write time. A forensic-rs extension, not ECS, and never `@timestamp`: it says
 /// when *something* in the key last changed, not when any one value was written.
 pub const REGISTRY_KEY_LAST_WRITE: &str = "registry.key.last_write";
+/// The key's cell offset in its hive ([`Registry::key_cell`](crate::traits::registry::Registry::key_cell)),
+/// a number. A forensic-rs extension, not ECS. With the hive in the record's source it is the
+/// key's [`Locus::Hive`](crate::provenance::Locus::Hive) (`crate::memory::record_locus`).
+pub const REGISTRY_KEY_CELL: &str = "registry.key.cell";
 
 pub const PROCESS_EXECUTABLE: &str = "process.executable";
 /// ECS `process.name`: the process name, usually the executable's file name (`cmd.exe`).

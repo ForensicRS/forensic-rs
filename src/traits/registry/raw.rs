@@ -175,6 +175,15 @@ pub trait Registry: Send + Sync {
         None
     }
 
+    /// The offset of the key's cell in its hive's data (the `nk` cell, as a hive-relative
+    /// offset), when the reader knows it. It is the `cell` of the key's
+    /// [`Locus::Hive`](crate::provenance::Locus::Hive), relative to
+    /// [`hive_source`](Registry::hive_source). `None` by default: a live or merged registry has
+    /// no cell, and a predefined root is no cell.
+    fn key_cell(&self, _key: &RawKey) -> Option<u32> {
+        None
+    }
+
     /// Reopens a child by the name a [`keys_raw`](Registry::keys_raw) entry
     /// carries. A backend overrides it to match the *stored* name: two names
     /// that decode alike, or a name whose decode is lossy, then still reopen
@@ -423,6 +432,10 @@ impl<'r, T: Registry + ?Sized> RegKey<'r, T> {
     pub fn hive_source(&self) -> Option<crate::provenance::SourceKey> {
         self.reg.hive_source(&self.raw)
     }
+    /// The key's cell in its hive ([`Registry::key_cell`]).
+    pub fn key_cell(&self) -> Option<u32> {
+        self.reg.key_cell(&self.raw)
+    }
     pub fn info(&self) -> ForensicResult<KeyInfo> {
         self.reg.info_raw(&self.raw)
     }
@@ -537,6 +550,10 @@ impl OwnedRegKey {
     /// The source of the hive holding this key ([`Registry::hive_source`]).
     pub fn hive_source(&self) -> Option<crate::provenance::SourceKey> {
         self.reg.hive_source(&self.raw)
+    }
+    /// The key's cell in its hive ([`Registry::key_cell`]).
+    pub fn key_cell(&self) -> Option<u32> {
+        self.reg.key_cell(&self.raw)
     }
     pub fn info(&self) -> ForensicResult<KeyInfo> {
         self.reg.info_raw(&self.raw)
