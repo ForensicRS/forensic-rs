@@ -150,6 +150,18 @@ pub const MEMORY_VALIDITY: &str = "memory.validity";
 /// The fields a memory record could not read, each with its validity. They are omitted from the
 /// record rather than filled with a fabricated value. A forensic-rs extension, not ECS.
 pub const MEMORY_UNAVAILABLE: &str = "memory.unavailable";
+/// When a thread was created (a Windows `CreateTime`; a boot-time thread can hold a tick count
+/// instead of a date). A forensic-rs extension, not ECS: ECS has `process.start` but no thread
+/// times.
+pub const MEMORY_THREAD_CREATE_TIME: &str = "memory.thread.create_time";
+/// When a thread exited; absent for a running thread. A forensic-rs extension, not ECS.
+pub const MEMORY_THREAD_EXIT_TIME: &str = "memory.thread.exit_time";
+/// When a module was loaded. A forensic-rs extension, not ECS.
+pub const MEMORY_MODULE_LOAD_TIME: &str = "memory.module.load_time";
+/// The last write time of an in-memory registry hive. A forensic-rs extension, not ECS.
+pub const MEMORY_HIVE_LAST_WRITE: &str = "memory.hive.last_write";
+/// When the capture was taken. A forensic-rs extension, not ECS.
+pub const MEMORY_CAPTURE_TIME: &str = "memory.capture_time";
 
 pub const FILE_INODE: &str = "file.inode";
 pub const FILE_NAME: &str = "file.name";

@@ -98,16 +98,22 @@ impl HostProfile {
 
     /// Convenience: resolves against the registry and provenance store a
     /// [`crate::pipeline::context::ParseContext`] already carries, minting
-    /// against a freshly-interned `SourceKey::Live` source. Returns `None`
+    /// against a freshly-interned source: the memory image's own
+    /// ([`crate::memory::MemoryImage::source_key`]) when the run's acquisition is
+    /// [`Acquisition::Memory`] and the image names itself, `SourceKey::Live` otherwise.
+    /// Returns `None`
     /// only when no registry is configured for this run at all — otherwise
     /// individual fields resolve independently and stay `None` on their
     /// own failure.
     pub fn resolve_from_context(ctx: &crate::pipeline::context::ParseContext<'_>) -> Option<Self> {
         let registry = ctx.registry()?;
-        let source = ctx.register_source(SourceKey::Live {
+        let from_memory = (ctx.acquisition() == Acquisition::Memory)
+            .then(|| ctx.sources().memory().and_then(|image| image.source_key()))
+            .flatten();
+        let source = ctx.register_source(from_memory.unwrap_or_else(|| SourceKey::Live {
             host: ctx.host().to_string(),
             api: "windows.registry".to_string(),
-        });
+        }));
         Some(Self::resolve(registry.as_ref(), &source, ctx.acquisition()))
     }
 

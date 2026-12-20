@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::err::{ForensicError, ForensicResult};
 use crate::field::Text;
-use crate::provenance::ProvenanceStore;
+use crate::provenance::{ProvenanceStore, SourceKey};
 use crate::traits::registry::Registry;
 use crate::traits::vfs::FileSystem;
 
@@ -45,6 +45,14 @@ pub trait MemoryImage: Send + Sync {
     /// (`get`, `derive`). Parsers still mint their own ids against the pipeline's store for what
     /// they export; this store is the backend's lineage of each record.
     fn provenance(&self) -> &ProvenanceStore;
+
+    /// The capture's own source key, so a parser mints memory records from the capture (its file,
+    /// its hash) and not from a placeholder, and the same bytes captured twice are two sources.
+    /// `None` by default: the backend does not know what the capture is. A backend that mounted
+    /// the capture through a [`FormatFactory`](crate::traits::format::FormatFactory) usually knows.
+    fn source_key(&self) -> Option<SourceKey> {
+        None
+    }
 
     /// Facts about the captured OS. Optional like every other kind: a backend that does not
     /// provide them leaves [`MemRecordKind::OsInfo`] out of [`MemoryImage::kinds`].

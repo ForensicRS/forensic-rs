@@ -12,7 +12,7 @@ use crate::memory::{
     PagingFile, PhysRange, PhysicalMemory, ReadReport, SpaceId, Translation, Va, Validity,
     unsupported,
 };
-use crate::provenance::ProvenanceStore;
+use crate::provenance::{ProvenanceStore, SourceKey};
 use crate::traits::registry::Registry;
 use crate::traits::vfs::FileSystem;
 
@@ -321,6 +321,7 @@ pub struct TestingMemoryImage {
     registry: Option<Arc<dyn Registry>>,
     files: Option<Arc<dyn FileSystem>>,
     provenance: ProvenanceStore,
+    source_key: Option<SourceKey>,
 }
 
 impl TestingMemoryImage {
@@ -340,7 +341,14 @@ impl TestingMemoryImage {
             registry: None,
             files: None,
             provenance: ProvenanceStore::new(),
+            source_key: None,
         }
+    }
+
+    /// The capture's source key, returned by [`MemoryImage::source_key`].
+    pub fn with_source_key(mut self, key: SourceKey) -> Self {
+        self.source_key = Some(key);
+        self
     }
 
     /// The store the test minted its records' provenance ids in, returned by
@@ -455,6 +463,10 @@ impl MemoryImage for TestingMemoryImage {
 
     fn provenance(&self) -> &ProvenanceStore {
         &self.provenance
+    }
+
+    fn source_key(&self) -> Option<SourceKey> {
+        self.source_key.clone()
     }
 
     fn os(&self) -> ForensicResult<MemOsInfo> {

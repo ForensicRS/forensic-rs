@@ -380,8 +380,43 @@ fn the_in_memory_registry_is_the_runs_registry() {
     assert_eq!(name.value(), "HOST7");
     let p = triage.provenance_store().get(name.provenance()).unwrap();
     assert_eq!(p.acquisition, Acquisition::Memory);
+    // Without a name for the capture the source is the live-registry placeholder.
+    assert!(matches!(p.source, SourceKey::Live { .. }), "{:?}", p.source);
+
+    // An image that names its capture is the profile's source.
+    let mut hives = TestingRegistry::empty();
+    hives.add_value(
+        r"HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName",
+        "ComputerName",
+        RegValue::new_sz("HOST7"),
+    );
+    let named: Arc<dyn MemoryImage> = Arc::new(
+        TestingMemoryImage::empty()
+            .with_registry(Arc::new(hives))
+            .with_source_key(SourceKey::Path("capture.raw".into())),
+    );
+    let sources = TriageSources::builder()
+        .memory(named.clone())
+        .registry(named.as_registry().unwrap())
+        .build();
+    let triage = TriageContext::new("host7", "t");
+    let ctx = ParseContext::new(&sources, &triage, &cancellation);
+    let profile = ctx.host_profile().unwrap();
+    let name = profile.computer_name.as_ref().expect("the computer name");
+    let p = triage.provenance_store().get(name.provenance()).unwrap();
+    assert_eq!(p.source, SourceKey::Path("capture.raw".into()));
     // An image without one says so.
     assert!(TestingMemoryImage::empty().as_registry().is_none());
+}
+
+#[test]
+fn an_image_may_name_its_capture() {
+    assert_eq!(TestingMemoryImage::empty().source_key(), None);
+    let named = TestingMemoryImage::empty().with_source_key(SourceKey::ContentHash("ab12".into()));
+    assert_eq!(
+        named.source_key(),
+        Some(SourceKey::ContentHash("ab12".into()))
+    );
 }
 
 #[test]
