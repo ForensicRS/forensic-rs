@@ -190,6 +190,23 @@ pub trait Registry: Send + Sync {
         self.read_raw(key, name.as_str())
     }
 
+    /// Like [`keys_raw`](Registry::keys_raw), but one entry that cannot be read does not fail
+    /// the listing: the entries that could be read come back with what went wrong
+    /// ([`Listing`]). In a memory image one paged-out cell is common, and a listing that fails
+    /// whole hides every readable sibling.
+    ///
+    /// The default collects [`keys_iter_raw`](Registry::keys_iter_raw), whose items already are
+    /// per-entry results. A partial listing is **not** proof of absence: a name missing from it
+    /// may be one of the unreadable entries, so a lookup that misses must not conclude "the key
+    /// does not exist" while `!listing.is_complete()`.
+    fn keys_partial_raw(&self, key: &RawKey) -> ForensicResult<Listing<KeyEntry>> {
+        Ok(Listing::collect(self.keys_iter_raw(key)?))
+    }
+    /// The values counterpart of [`keys_partial_raw`](Registry::keys_partial_raw).
+    fn values_partial_raw(&self, key: &RawKey) -> ForensicResult<Listing<(RegString, RegValue)>> {
+        Ok(Listing::collect(self.values_iter_raw(key)?))
+    }
+
     /// Lazily enumerates values, one at a time, with no `Vec` of the full
     /// result ever materialized. `Box<dyn Iterator<...> + '_>` rather than
     /// `-> impl Iterator` — [`Registry`] must stay object-safe (`dyn
@@ -221,6 +238,67 @@ pub trait Registry: Send + Sync {
         &'a self,
         key: &RawKey,
     ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<KeyEntry>> + 'a>>;
+}
+
+/// How many unreadable entries a [`Listing`] keeps the error of; the rest are only counted.
+pub const MAX_LISTING_ERRORS: usize = 64;
+
+/// A listing that may be partial: the entries that could be read, and what went wrong with the
+/// ones that could not ([`Registry::keys_partial_raw`], [`Registry::values_partial_raw`]).
+///
+/// A listing with unreadable entries is evidence of a gap, not of absence: nothing here says what
+/// the unreadable entries were called.
+#[derive(Debug)]
+pub struct Listing<T> {
+    /// The entries that could be read, in the backend's order.
+    pub entries: Vec<T>,
+    /// The error of each unreadable entry, the first [`MAX_LISTING_ERRORS`] of them.
+    pub errors: Vec<ForensicError>,
+    /// How many entries were unreadable, errors kept or not.
+    pub unreadable: usize,
+}
+
+impl<T> Listing<T> {
+    /// A listing in which every entry was read.
+    pub fn complete(entries: Vec<T>) -> Self {
+        Self {
+            entries,
+            errors: Vec::new(),
+            unreadable: 0,
+        }
+    }
+
+    /// Splits per-entry results into the entries and the errors.
+    pub fn collect(items: impl IntoIterator<Item = ForensicResult<T>>) -> Self {
+        let mut listing = Self::complete(Vec::new());
+        for item in items {
+            match item {
+                Ok(entry) => listing.entries.push(entry),
+                Err(e) => {
+                    listing.unreadable += 1;
+                    if listing.errors.len() < MAX_LISTING_ERRORS {
+                        listing.errors.push(e);
+                    }
+                }
+            }
+        }
+        listing
+    }
+
+    /// Whether every entry was read.
+    pub fn is_complete(&self) -> bool {
+        self.unreadable == 0
+    }
+
+    /// The entries when none was unreadable, else the first error: the all-or-nothing reading of
+    /// [`Registry::keys_raw`].
+    pub fn into_complete(mut self) -> ForensicResult<Vec<T>> {
+        if self.errors.is_empty() {
+            Ok(self.entries)
+        } else {
+            Err(self.errors.swap_remove(0))
+        }
+    }
 }
 
 /// RAII guard for an open registry key, tied to the `&'r T` it was opened
@@ -315,6 +393,16 @@ impl<'r, T: Registry + ?Sized> RegKey<'r, T> {
     }
     pub fn keys(&self) -> ForensicResult<Vec<KeyEntry>> {
         self.reg.keys_raw(&self.raw)
+    }
+    /// The subkeys that could be read and what went wrong with the rest — see
+    /// [`Registry::keys_partial_raw`].
+    pub fn keys_partial(&self) -> ForensicResult<Listing<KeyEntry>> {
+        self.reg.keys_partial_raw(&self.raw)
+    }
+    /// The values that could be read and what went wrong with the rest — see
+    /// [`Registry::values_partial_raw`].
+    pub fn values_partial(&self) -> ForensicResult<Listing<(RegString, RegValue)>> {
+        self.reg.values_partial_raw(&self.raw)
     }
     /// Lazy counterpart to [`values`](RegKey::values) — see
     /// [`Registry::values_iter_raw`] for the laziness contract.
@@ -420,6 +508,16 @@ impl OwnedRegKey {
     }
     pub fn keys(&self) -> ForensicResult<Vec<KeyEntry>> {
         self.reg.keys_raw(&self.raw)
+    }
+    /// The subkeys that could be read and what went wrong with the rest — see
+    /// [`Registry::keys_partial_raw`].
+    pub fn keys_partial(&self) -> ForensicResult<Listing<KeyEntry>> {
+        self.reg.keys_partial_raw(&self.raw)
+    }
+    /// The values that could be read and what went wrong with the rest — see
+    /// [`Registry::values_partial_raw`].
+    pub fn values_partial(&self) -> ForensicResult<Listing<(RegString, RegValue)>> {
+        self.reg.values_partial_raw(&self.raw)
     }
     /// Lazy counterpart to [`values`](OwnedRegKey::values) — see
     /// [`Registry::values_iter_raw`] for the laziness contract.
@@ -1272,6 +1370,45 @@ mod tests {
         let keys_via_iter: Vec<_> = key.keys_iter().unwrap().map(Result::unwrap).collect();
         assert_eq!(keys_via_iter.len(), expected_keys.len());
         assert_eq!(keys_via_iter[0].name, expected_keys[0].name);
+    }
+
+    #[test]
+    fn a_partial_listing_keeps_what_was_read_and_counts_the_rest() {
+        use crate::err::ForensicError;
+        let items: Vec<ForensicResult<u32>> = vec![
+            Ok(1),
+            Err(ForensicError::other("registry", "paged out".to_string())),
+            Ok(3),
+            Err(ForensicError::other("registry", "paged out".to_string())),
+        ];
+        let listing = Listing::collect(items);
+        assert_eq!(listing.entries, [1, 3]);
+        assert_eq!(listing.unreadable, 2);
+        assert_eq!(listing.errors.len(), 2);
+        assert!(!listing.is_complete());
+        assert!(listing.into_complete().is_err());
+
+        // Only the first MAX_LISTING_ERRORS errors are kept; every one is counted.
+        let many = (0..MAX_LISTING_ERRORS + 10)
+            .map(|_| Err::<u32, _>(ForensicError::other("registry", "x".to_string())));
+        let listing = Listing::collect(many);
+        assert_eq!(listing.errors.len(), MAX_LISTING_ERRORS);
+        assert_eq!(listing.unreadable, MAX_LISTING_ERRORS + 10);
+
+        let whole = Listing::complete(vec![1, 2]);
+        assert!(whole.is_complete());
+        assert_eq!(whole.into_complete().unwrap(), [1, 2]);
+    }
+
+    #[test]
+    fn the_default_partial_listings_match_the_whole_ones_on_a_healthy_registry() {
+        let reg = MiniRegistry::new();
+        let key = reg.key("HKLM\\Software").unwrap();
+        let keys = key.keys_partial().unwrap();
+        let values = key.values_partial().unwrap();
+        assert!(keys.is_complete() && values.is_complete());
+        assert_eq!(keys.entries.len(), key.keys().unwrap().len());
+        assert_eq!(values.entries, key.values().unwrap());
     }
 
     #[test]
