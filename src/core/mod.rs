@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod cancel;
+pub mod escape;
 pub mod fs;
 pub mod limits;
 pub mod locator;
