@@ -34,7 +34,7 @@ src/
     forensic.rs       — ArtifactParserFactory, ParserDescriptor, ParserRun, ParserOutput, OutputFlow, ArtifactStream, PushDriver, IntoTimeline, IntoActivity, Requirement, Resolution, UnavailableReason, SchemaFingerprint, TargetSpec, KeySpec, ChannelSpec, ArtifactRef
     format.rs         — FormatFactory, Mounted, MountKind, ProbeScore, MountContext, StructuredObject, FileSet/FileSetMember/FileSetRole (unified sniff-and-mount contract, replacing the old vfs.rs FileSystemFactory and traits/factories.rs)
     digest.rs         — Digest, DigestAlgorithm, ContentAddress (content-hashing contract, no hashing dependency taken)
-    db.rs             — ForensicDb, ForensicRows, ForensicValue, ForensicRow, RowIterator, RecoverRows, EmptyRows (ForensicDb::as_recovery() capability probe; allocated()/recovery()/locus()/scan_report() on a row cursor)
+    db.rs             — ForensicDb, ForensicRows, ForensicValue, ForensicRow, RowIterator, RecoverRows, EmptyRows (ForensicDb::as_recovery() capability probe; allocated()/recovery()/locus()/scan_report()/incomplete_scan() on a row cursor)
     events.rs         — EventLogReader, EventLogIterator, EventLogQuery, EventRecord, EventLevel
     registry/         — mod.rs: RegValue (13 variants), RegValueType; string.rs: RegString, RegMultiString, RegEncoding (names and strings as stored, plus their decoded text); raw.rs: Registry, RegistryExt (incl. expand_key_pattern()), RegKey, RawKey, PredefinedHive; windows.rs: system_root(), users(), build(), program_files(), program_files_x86(), program_data(), all_users_profile() free functions
       extra/          — Registry helpers (e.g., get_env_vars_of_users())
@@ -179,7 +179,7 @@ Key prelude exports:
 - `EventId`, `TimelineStore`, `InMemoryTimelineStore`, `TimelineRecordSink`, `InsertOutcome` — a stable-identity, ordered, deduped timeline; `TimelineData`/`TimeContext`/`IntoTimeline`/`IntoActivity` (`src/traits/forensic.rs`) are what a timeline event actually holds
 - `EntityId`, `EntityKind` — content-derived, stable-across-runs identity for correlation subjects
 - `FactStore`, `InMemoryFactStore`, `ObservationOutcome`, `FactRecord`, `FactObservation` — cross-artifact corroboration: append-only observations about an `EntityId`, agreement merges provenance, disagreement is retained not overwritten
-- `ForensicDb`, `ForensicTable`, `ForensicRows`, `ForensicValue`, `ForensicRow`, `RowIterator`, `RecoverRows`, `EmptyRows` — database, including the `as_recovery()` capability probe for deleted/slack/history rows and `scan_report()` diagnostics
+- `ForensicDb`, `ForensicTable`, `ForensicRows`, `ForensicValue`, `ForensicRow`, `RowIterator`, `RecoverRows`, `EmptyRows`, `IncompleteScan` — database, including the `as_recovery()` capability probe for deleted/slack/history rows and `scan_report()` diagnostics
 - `EventLogReader`, `EventLogIterator`, `EventLogQuery`, `EventRecord`, `EventLevel` — event logs
 - `BridgeClient`, `ForensicBridge`, `ForensicBridgeBuilder`, `BridgeResponse` — threaded bridge over capability resources
 - `CancellationToken` — cooperative cancellation (`src/core/cancel.rs`)
@@ -585,6 +585,16 @@ travels unlabelled makes a *false claim* of allocated-read confidence.
 read of the same structure; without it, every row collapses onto `Locus::Api`
 and the two dedupe into one event.
 
+### A scan that lost data must say so
+
+A backend that skips damaged rows, cells or pages and carries on overrides
+`ForensicRows::incomplete_scan()` (`IncompleteScan::from_counts(skipped, truncated)`,
+`None` when clean). A log line is not enough: it does not reach the run's output. A parser
+reading through the trait asks after the cursor ends and puts
+`note.into_error(format, scope)` in its record stream, after the rows it did read; the
+pipeline turns that into an error finding. A wrapper cursor forwards the method.
+`scan_report()` is different: how much ground a *recovery* scan covered.
+
 ### `RecoverDeleted` follows the same rule, one level up
 
 The registry side cannot attach `recovery()`/`locus()` to a cursor the way
@@ -927,7 +937,7 @@ These changes affect downstream code:
 3. **VMetadata timestamps**: `created`/`accessed`/`modified` changed from `Option<usize>` to `Option<ForensicTimestamp>`. Accessor methods return `ForensicTimestamp` instead of `usize`.
 4. **`Mounted`/`MountKind` are `#[non_exhaustive]`**: both gained a `FileSet` variant, and both are now `#[non_exhaustive]` so future mount kinds are not semver-breaking. Any exhaustive `match` on either outside this crate needs a wildcard arm.
 5. **`MemorySpillStore::default()` changed value**: it was a derived `Default` over a lone byte budget, so `limit` was `0` and the store silently refused every non-empty stream. It now returns `Limits::default().materialize_in_memory_limit` (32 MiB). Compilation is unaffected; a caller that genuinely wanted a refusing store must now say `MemorySpillStore::new(0)`.
-6. **New defaulted trait methods**: `ForensicDb::as_recovery()` and `ForensicRows::allocated()`/`recovery()`/`locus()`. All have defaults, so existing backends keep compiling — but a *wrapper* that delegates to an inner `ForensicRows` must forward the three row methods explicitly, or it will silently relabel a recovered row as allocated (this is why `AuthorizedForensicRows` forwards them).
+6. **New defaulted trait methods**: `ForensicDb::as_recovery()` and `ForensicRows::allocated()`/`recovery()`/`locus()`. All have defaults, so existing backends keep compiling — but a *wrapper* that delegates to an inner `ForensicRows` must forward the three row methods (and `scan_report()`/`incomplete_scan()`) explicitly, or it will silently relabel a recovered row as allocated (this is why `AuthorizedForensicRows` forwards them).
 7. **`Field::Bool`/`Field::Bytes`**: `From<bool>` now yields `Bool`, and `field_as_u64`/`TryInto<u64>` do not read it; code that tested `== Some(1)` must use `field_as_bool`. Raw bytes go in `Bytes`, not hex text.
 8. **`ForensicData` has no `Serialize`/`Deserialize`**: serialize `data.fields_only()` when dropping provenance is acceptable, or use `ProvenanceJsonlSink`.
 9. **`Artifact` is an open name**: `Artifact::Windows(x)` → `Artifact::from(x)`; `Artifact::Unknown` → `Artifact::UNKNOWN`; a pattern match becomes `==`/`is_under()`/`platform()`. A crate names its own with `Artifact::from_static`.

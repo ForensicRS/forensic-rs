@@ -681,6 +681,65 @@ pub trait ForensicRows {
     fn scan_report(&self) -> Option<RecoveryReport> {
         None
     }
+
+    /// Whether this cursor has lost data: rows, cells or pages it had to skip, or a walk
+    /// that stopped before the end. `None` (the default) means nothing lost is known.
+    ///
+    /// A backend that skips damaged data and carries on **must** override this, or a
+    /// caller cannot tell a table with one row from a table where one row survived.
+    /// Logging the loss is not enough: a log does not reach the output of a run.
+    ///
+    /// The answer covers the scan so far, so ask again after [`next`](Self::next) has
+    /// returned `false` (or an error). A parser that gets a note should report it in its
+    /// record stream, for example with [`IncompleteScan::into_error`]. A cursor that wraps
+    /// another one must forward this method.
+    ///
+    /// Not the same as [`scan_report`](Self::scan_report), which counts how much ground a
+    /// *recovery* scan covered and is `None` on ordinary cursors. This one is about loss,
+    /// applies to any cursor, and is `None` when the scan was clean.
+    fn incomplete_scan(&self) -> Option<IncompleteScan> {
+        None
+    }
+}
+
+/// What a [`ForensicRows`] cursor lost. See [`ForensicRows::incomplete_scan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct IncompleteScan {
+    /// Units the backend skipped because it could not read or decode them. The unit is the
+    /// backend's own (rows, cells, pages), so this is not a count of missing rows.
+    pub skipped: u64,
+    /// The walk over the table stopped early: everything past that point is missing, and
+    /// not counted in [`skipped`](Self::skipped).
+    pub truncated: bool,
+}
+
+impl IncompleteScan {
+    /// The note for a backend's counters, or `None` when both say nothing was lost.
+    pub fn from_counts(skipped: u64, truncated: bool) -> Option<Self> {
+        (skipped > 0 || truncated).then_some(Self { skipped, truncated })
+    }
+
+    /// The note as an error for a parser's record stream, of kind
+    /// [`ErrorKind::Corrupt`](crate::err::ErrorKind::Corrupt). `artifact_type` names the
+    /// format and `scope` what was being read (a table, say).
+    pub fn into_error(self, artifact_type: &'static str, scope: &str) -> ForensicError {
+        ForensicError::invalid_format(artifact_type, format!("{scope}: {self}"))
+    }
+}
+
+impl std::fmt::Display for IncompleteScan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "incomplete scan, rows may be missing: {} skipped",
+            self.skipped
+        )?;
+        if self.truncated {
+            f.write_str(", the walk stopped early")?;
+        }
+        Ok(())
+    }
 }
 
 /// Helper trait with a default column-name lookup implementation.
@@ -783,6 +842,12 @@ impl RowIterator {
             rows,
             exhausted: false,
         }
+    }
+
+    /// The wrapped cursor's [`ForensicRows::incomplete_scan`]. Ask after the iterator
+    /// has ended; iterate with `for row in &mut rows` to keep it.
+    pub fn incomplete_scan(&self) -> Option<IncompleteScan> {
+        self.rows.incomplete_scan()
     }
 }
 
@@ -929,6 +994,67 @@ mod tests {
 
         assert_eq!(ForensicValue::Bool(true).as_bool(), Some(true));
         assert_eq!(ForensicValue::U64(0).as_bool(), Some(false));
+    }
+
+    // ---- Incomplete scans ----
+
+    /// A cursor over nothing that says its walk lost data.
+    struct DamagedRows;
+
+    impl ForensicRows for DamagedRows {
+        fn column_count(&self) -> usize {
+            0
+        }
+        fn column_name(&self, _i: usize) -> Option<&str> {
+            None
+        }
+        fn column_names(&self) -> Vec<&str> {
+            Vec::new()
+        }
+        fn column_type(&self, _i: usize) -> ForensicColumnType {
+            ForensicColumnType::Null
+        }
+        fn next(&mut self) -> ForensicResult<bool> {
+            Ok(false)
+        }
+        fn read_ref(&self, _i: usize) -> ForensicResult<ForensicValueRef<'_>> {
+            Err(ForensicError::no_more_data())
+        }
+        fn incomplete_scan(&self) -> Option<IncompleteScan> {
+            IncompleteScan::from_counts(3, true)
+        }
+    }
+
+    #[test]
+    fn a_scan_that_lost_nothing_has_no_note() {
+        assert_eq!(IncompleteScan::from_counts(0, false), None);
+        assert_eq!(EmptyRows.incomplete_scan(), None);
+    }
+
+    #[test]
+    fn either_skipped_data_or_truncation_makes_a_note() {
+        let skipped = IncompleteScan::from_counts(2, false).unwrap();
+        assert_eq!((skipped.skipped, skipped.truncated), (2, false));
+        let truncated = IncompleteScan::from_counts(0, true).unwrap();
+        assert_eq!((truncated.skipped, truncated.truncated), (0, true));
+    }
+
+    #[test]
+    fn an_incomplete_scan_becomes_a_corrupt_evidence_error() {
+        let note = IncompleteScan::from_counts(3, true).unwrap();
+        let error = note.into_error("SQLite", "table 'urls'");
+        assert_eq!(error.kind(), crate::err::ErrorKind::Corrupt);
+        let text = error.to_string();
+        assert!(text.contains("table 'urls'"), "{text}");
+        assert!(text.contains("3 skipped"), "{text}");
+        assert!(text.contains("stopped early"), "{text}");
+    }
+
+    #[test]
+    fn row_iterator_keeps_the_note_of_its_cursor() {
+        let mut rows = RowIterator::new(Box::new(DamagedRows));
+        assert!(rows.next().is_none());
+        assert_eq!(rows.incomplete_scan(), IncompleteScan::from_counts(3, true));
     }
 
     // ---- Mock ForensicRows for testing iterator adapter ----

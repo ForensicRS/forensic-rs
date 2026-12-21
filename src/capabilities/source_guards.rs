@@ -732,6 +732,14 @@ impl ForensicRows for AuthorizedForensicRows<'_> {
     fn locus(&self) -> Option<crate::provenance::Locus> {
         self.inner.locus()
     }
+
+    fn scan_report(&self) -> Option<crate::recovery::RecoveryReport> {
+        self.inner.scan_report()
+    }
+
+    fn incomplete_scan(&self) -> Option<crate::traits::db::IncompleteScan> {
+        self.inner.incomplete_scan()
+    }
 }
 
 #[cfg(test)]
@@ -743,7 +751,7 @@ mod tests {
     use crate::core::fs::StdVirtualFS;
     use crate::traits::db::{
         ForensicColumnDef, ForensicColumnType, ForensicDb, ForensicRows, ForensicTable,
-        ForensicValue, ForensicValueRef,
+        ForensicValue, ForensicValueRef, IncompleteScan,
     };
     use crate::traits::events::{EventLogQuery, EventLogReader};
     use crate::traits::registry::RegistryExt;
@@ -1093,6 +1101,14 @@ mod tests {
                 .ok_or_else(ForensicError::no_more_data)?;
             Ok(value.as_ref())
         }
+
+        fn incomplete_scan(&self) -> Option<IncompleteScan> {
+            IncompleteScan::from_counts(1, false)
+        }
+
+        fn scan_report(&self) -> Option<crate::recovery::RecoveryReport> {
+            Some(crate::recovery::RecoveryReport::default())
+        }
     }
 
     struct DatabasePolicy;
@@ -1135,5 +1151,11 @@ mod tests {
         );
         assert!(!rows.next().unwrap());
         assert!(rows.read(0).is_err());
+        // Forwarded: a wrapped cursor over damaged data must not read as a clean scan.
+        assert_eq!(
+            rows.incomplete_scan(),
+            IncompleteScan::from_counts(1, false)
+        );
+        assert!(rows.scan_report().is_some());
     }
 }

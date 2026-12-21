@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.14.0] - Unreleased
 
 ### Added
+- `ForensicRows::incomplete_scan` (`None` by default) and `IncompleteScan { skipped, truncated }`: a
+  row cursor can say it lost data, which until now only a log could. `IncompleteScan::into_error`
+  turns it into a `Corrupt` error for a parser's record stream; `RowIterator::incomplete_scan` keeps
+  it. Separate from `scan_report`, which describes a recovery scan.
+- `AuthorizedForensicDb` cursors forward `incomplete_scan`, and now `scan_report` too, which they
+  dropped.
 - Several evidence items in one investigation (memory-source items 33, 34, 35, 39):
   `SourceKey::Item` (`SourceKey::in_item`, `EvidenceItem::scope`, `EvidenceLocator::to_item_source_key`)
   so the same path or key in two items is two sources; `FactStore::observe_from` with an `Origin`

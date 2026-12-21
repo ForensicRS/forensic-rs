@@ -120,7 +120,8 @@ pub mod prelude {
     };
     pub use crate::traits::db::{
         EmptyRows, ForensicColumnDef, ForensicColumnType, ForensicDb, ForensicRow, ForensicRows,
-        ForensicTable, ForensicValue, ForensicValueRef, RecoverRows, RowIterator, SqlCapable,
+        ForensicTable, ForensicValue, ForensicValueRef, IncompleteScan, RecoverRows, RowIterator,
+        SqlCapable,
     };
     pub use crate::traits::digest::{ContentAddress, Digest, DigestAlgorithm};
     pub use crate::traits::forensic::{
