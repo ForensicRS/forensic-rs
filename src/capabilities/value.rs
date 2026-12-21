@@ -158,48 +158,17 @@ impl From<Confidence> for CapabilityValue {
     }
 }
 
-/// Stable, snake_case wire-format name for a single known [`AnomalyFlags`] bit.
-///
-/// Distinct from the private `describe_anomaly()` in `pipeline::finding`, which
-/// renders a human-readable sentence for a finding title — this is a stable API
-/// key instead, so the two are not worth sharing over a 7-entry table.
 fn anomaly_flag_name(flag: AnomalyFlags) -> &'static str {
-    if flag == AnomalyFlags::CHECKSUM_MISMATCH {
-        "checksum_mismatch"
-    } else if flag == AnomalyFlags::STALE_REFERENCE {
-        "stale_reference"
-    } else if flag == AnomalyFlags::REFERENCE_CYCLE {
-        "reference_cycle"
-    } else if flag == AnomalyFlags::ALLOCATION_CONFLICT {
-        "allocation_conflict"
-    } else if flag == AnomalyFlags::TIMESTAMP_DIVERGENCE {
-        "timestamp_divergence"
-    } else if flag == AnomalyFlags::TRUNCATED {
-        "truncated"
-    } else if flag == AnomalyFlags::SOURCE_DIVERGENCE {
-        "source_divergence"
-    } else {
-        "unknown"
-    }
+    flag.names().next().unwrap_or("unknown")
 }
-
-const KNOWN_ANOMALY_FLAGS: [AnomalyFlags; 7] = [
-    AnomalyFlags::CHECKSUM_MISMATCH,
-    AnomalyFlags::STALE_REFERENCE,
-    AnomalyFlags::REFERENCE_CYCLE,
-    AnomalyFlags::ALLOCATION_CONFLICT,
-    AnomalyFlags::TIMESTAMP_DIVERGENCE,
-    AnomalyFlags::TRUNCATED,
-    AnomalyFlags::SOURCE_DIVERGENCE,
-];
 
 impl From<&Anomalies> for CapabilityValue {
     fn from(anomalies: &Anomalies) -> Self {
         let flags = Self::Array(
-            KNOWN_ANOMALY_FLAGS
-                .into_iter()
-                .filter(|&flag| anomalies.has(flag))
-                .map(|flag| Self::Text(Text::Borrowed(anomaly_flag_name(flag))))
+            anomalies
+                .flags()
+                .names()
+                .map(|name| Self::Text(Text::Borrowed(name)))
                 .collect(),
         );
         let details = Self::Array(

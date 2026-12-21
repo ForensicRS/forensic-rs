@@ -194,6 +194,10 @@ fn describe_anomaly(flag: AnomalyFlags) -> &'static str {
         "truncated structure"
     } else if flag == AnomalyFlags::SOURCE_DIVERGENCE {
         "source divergence"
+    } else if flag == AnomalyFlags::INFERRED_LAYOUT {
+        "read through an inferred layout"
+    } else if flag == AnomalyFlags::IMPLAUSIBLE_TIMESTAMP {
+        "implausible timestamp"
     } else {
         "unrecognized anomaly"
     }
@@ -206,6 +210,10 @@ fn anomaly_category_severity(flag: AnomalyFlags) -> (FindingCategory, FindingSev
         (FindingCategory::IntegrityIssue, FindingSeverity::Medium)
     } else if flag == AnomalyFlags::TIMESTAMP_DIVERGENCE {
         (FindingCategory::AnomalousTimestamp, FindingSeverity::High)
+    } else if flag == AnomalyFlags::IMPLAUSIBLE_TIMESTAMP {
+        (FindingCategory::AnomalousTimestamp, FindingSeverity::Medium)
+    } else if flag == AnomalyFlags::INFERRED_LAYOUT {
+        (FindingCategory::IntegrityIssue, FindingSeverity::Low)
     } else if flag == AnomalyFlags::ALLOCATION_CONFLICT
         || flag == AnomalyFlags::REFERENCE_CYCLE
         || flag == AnomalyFlags::SOURCE_DIVERGENCE
@@ -221,20 +229,10 @@ fn anomaly_category_severity(flag: AnomalyFlags) -> (FindingCategory, FindingSev
     }
 }
 
-const KNOWN_ANOMALY_FLAGS: [AnomalyFlags; 7] = [
-    AnomalyFlags::CHECKSUM_MISMATCH,
-    AnomalyFlags::STALE_REFERENCE,
-    AnomalyFlags::REFERENCE_CYCLE,
-    AnomalyFlags::ALLOCATION_CONFLICT,
-    AnomalyFlags::TIMESTAMP_DIVERGENCE,
-    AnomalyFlags::TRUNCATED,
-    AnomalyFlags::SOURCE_DIVERGENCE,
-];
-
 fn known_anomaly_mask() -> u32 {
-    KNOWN_ANOMALY_FLAGS
+    AnomalyFlags::NAMED
         .iter()
-        .fold(0u32, |acc, f| acc | f.bits())
+        .fold(0u32, |acc, (f, _)| acc | f.bits())
 }
 
 /// Accumulates per-flag anomaly counts across a parser run, so cheap,
@@ -258,7 +256,7 @@ impl AnomalyTally {
         if flags.is_empty() {
             return;
         }
-        for &flag in &KNOWN_ANOMALY_FLAGS {
+        for (flag, _) in AnomalyFlags::NAMED {
             if !flags.contains(flag) {
                 continue;
             }

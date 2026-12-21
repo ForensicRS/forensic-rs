@@ -102,6 +102,19 @@ impl AnomalyFlags {
     /// date is added as a field.
     pub const IMPLAUSIBLE_TIMESTAMP: Self = Self(1 << 8);
 
+    /// Every flag this version knows, with its name, in bit order. The one list to add to.
+    pub(crate) const NAMED: [(AnomalyFlags, &str); 9] = [
+        (AnomalyFlags::CHECKSUM_MISMATCH, "checksum_mismatch"),
+        (AnomalyFlags::STALE_REFERENCE, "stale_reference"),
+        (AnomalyFlags::REFERENCE_CYCLE, "reference_cycle"),
+        (AnomalyFlags::ALLOCATION_CONFLICT, "allocation_conflict"),
+        (AnomalyFlags::TIMESTAMP_DIVERGENCE, "timestamp_divergence"),
+        (AnomalyFlags::TRUNCATED, "truncated"),
+        (AnomalyFlags::SOURCE_DIVERGENCE, "source_divergence"),
+        (AnomalyFlags::INFERRED_LAYOUT, "inferred_layout"),
+        (AnomalyFlags::IMPLAUSIBLE_TIMESTAMP, "implausible_timestamp"),
+    ];
+
     pub const fn bits(self) -> u32 {
         self.0
     }
@@ -123,18 +136,7 @@ impl AnomalyFlags {
     /// without the caller pattern-matching every constant. Names are part of
     /// the wire contract -- they may be added to, never renamed.
     pub fn names(self) -> impl Iterator<Item = &'static str> {
-        const NAMED: [(AnomalyFlags, &str); 9] = [
-            (AnomalyFlags::CHECKSUM_MISMATCH, "checksum_mismatch"),
-            (AnomalyFlags::STALE_REFERENCE, "stale_reference"),
-            (AnomalyFlags::REFERENCE_CYCLE, "reference_cycle"),
-            (AnomalyFlags::ALLOCATION_CONFLICT, "allocation_conflict"),
-            (AnomalyFlags::TIMESTAMP_DIVERGENCE, "timestamp_divergence"),
-            (AnomalyFlags::TRUNCATED, "truncated"),
-            (AnomalyFlags::SOURCE_DIVERGENCE, "source_divergence"),
-            (AnomalyFlags::INFERRED_LAYOUT, "inferred_layout"),
-            (AnomalyFlags::IMPLAUSIBLE_TIMESTAMP, "implausible_timestamp"),
-        ];
-        NAMED
+        Self::NAMED
             .into_iter()
             .filter_map(move |(flag, name)| self.contains(flag).then_some(name))
     }
