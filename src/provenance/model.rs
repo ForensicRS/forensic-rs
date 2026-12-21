@@ -177,6 +177,36 @@ pub enum SourceKey {
     },
     /// For tests and placeholders — never meant to identify a real source.
     Synthetic(String),
+    /// A source inside one evidence item of an investigation: the same path or
+    /// key in two items (two hosts, a memory capture and a disk) is two
+    /// sources. `item` is the [`crate::evidence::EvidenceItemId`] as text.
+    Item {
+        item: String,
+        inner: Box<SourceKey>,
+    },
+}
+
+impl SourceKey {
+    /// This key scoped to the evidence item `item`. A key already scoped to
+    /// that item is returned unchanged, so scoping twice is harmless.
+    #[must_use]
+    pub fn in_item(self, item: &str) -> SourceKey {
+        match self {
+            SourceKey::Item { item: ref own, .. } if own == item => self,
+            inner => SourceKey::Item {
+                item: item.to_string(),
+                inner: Box::new(inner),
+            },
+        }
+    }
+
+    /// The evidence item this key is scoped to, if any.
+    pub fn item(&self) -> Option<&str> {
+        match self {
+            SourceKey::Item { item, .. } => Some(item),
+            _ => None,
+        }
+    }
 }
 
 /// Why a [`super::ProvenanceStore::merge`] combined several provenance

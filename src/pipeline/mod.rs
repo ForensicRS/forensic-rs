@@ -1,5 +1,6 @@
 pub mod context;
 pub mod errors;
+pub mod evidence_run;
 pub mod finding;
 pub mod inventory;
 pub mod parallel;

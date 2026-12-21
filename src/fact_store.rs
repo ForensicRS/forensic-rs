@@ -40,8 +40,36 @@ use std::sync::Mutex;
 use compact_str::CompactString;
 
 use crate::entity::EntityId;
+use crate::evidence::EvidenceItemId;
 use crate::field::{Field, Text};
 use crate::provenance::{AnomalyDetail, AnomalyFlags, MergeReason, ProvenanceId, ProvenanceStore};
+use crate::utils::time::ForensicTimestamp;
+
+/// Where an observation came from: the evidence item, and when that item saw
+/// the value (a hive's last write, a capture's time), if known.
+///
+/// Corroboration needs distinct origins: two observations from the same item
+/// are one witness, not two.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub item: EvidenceItemId,
+    pub observed_at: Option<ForensicTimestamp>,
+}
+
+impl Origin {
+    pub fn new(item: impl Into<EvidenceItemId>) -> Self {
+        Self {
+            item: item.into(),
+            observed_at: None,
+        }
+    }
+
+    #[must_use]
+    pub fn at(mut self, observed_at: ForensicTimestamp) -> Self {
+        self.observed_at = Some(observed_at);
+        self
+    }
+}
 
 /// What happened when a new value was [`FactStore::observe`]d.
 #[derive(Debug, Clone)]
@@ -56,6 +84,10 @@ pub enum ObservationOutcome {
         provenance: ProvenanceId,
         agreeing_count: usize,
     },
+    /// The same value from an evidence item that already observed it
+    /// ([`FactStore::observe_from`]): one witness repeating itself, so nothing
+    /// is corroborated and the count does not move.
+    Repeated { provenance: ProvenanceId },
     /// This value disagrees with at least one prior observation of this
     /// fact. Both values are retained — see [`FactStore::facts`] — and
     /// `anomaly` is ready to fold into whatever `Anomalies` the caller's
@@ -75,6 +107,9 @@ pub struct FactObservation {
     pub value: Field,
     pub provenance: ProvenanceId,
     pub agreeing_count: usize,
+    /// The evidence items that observed this value, in observation order. Empty
+    /// for observations made with [`FactStore::observe`], which names none.
+    pub origins: Vec<Origin>,
 }
 
 /// All recorded observations for one fact key about one entity. More than
@@ -117,6 +152,26 @@ pub trait FactStore: Send + Sync {
         store: &ProvenanceStore,
     ) -> ObservationOutcome;
 
+    /// [`Self::observe`] for an observation made by an evidence item: equal
+    /// values corroborate only across **distinct** items (the same item saying
+    /// it twice is [`ObservationOutcome::Repeated`]), and the item and its
+    /// observation time are kept on the [`FactObservation`].
+    ///
+    /// The default forwards to `observe` and drops `origin`; an implementation
+    /// that can tell items apart overrides it.
+    fn observe_from(
+        &self,
+        entity: EntityId,
+        fact: Text,
+        value: Field,
+        provenance: ProvenanceId,
+        store: &ProvenanceStore,
+        origin: Origin,
+    ) -> ObservationOutcome {
+        let _ = origin;
+        self.observe(entity, fact, value, provenance, store)
+    }
+
     /// Every fact recorded about `entity`, each with every distinct value
     /// observed for it (see [`FactRecord::is_disputed`]).
     fn facts(&self, entity: &EntityId) -> Vec<FactRecord>;
@@ -132,6 +187,7 @@ struct ValueGroup {
     value: Field,
     provenance: ProvenanceId,
     count: usize,
+    origins: Vec<Origin>,
 }
 
 #[derive(Debug, Default)]
@@ -158,20 +214,29 @@ impl InMemoryFactStore {
     }
 }
 
-impl FactStore for InMemoryFactStore {
-    fn observe(
+impl InMemoryFactStore {
+    fn record(
         &self,
         entity: EntityId,
         fact: Text,
         value: Field,
         provenance: ProvenanceId,
         store: &ProvenanceStore,
+        origin: Option<Origin>,
     ) -> ObservationOutcome {
         let mut entities = self.entities.lock().expect("InMemoryFactStore poisoned");
         let entity_facts = entities.entry(entity).or_default();
         let groups = entity_facts.facts.entry(fact.clone()).or_default();
 
         if let Some(group) = groups.iter_mut().find(|g| g.value == value) {
+            if let Some(origin) = &origin
+                && group.origins.iter().any(|o| o.item == origin.item)
+            {
+                return ObservationOutcome::Repeated {
+                    provenance: group.provenance,
+                };
+            }
+            group.origins.extend(origin);
             let merged = store.merge(
                 &[group.provenance, provenance],
                 MergeReason::CrossSourceCorroboration,
@@ -189,6 +254,7 @@ impl FactStore for InMemoryFactStore {
                 value,
                 provenance,
                 count: 1,
+                origins: origin.into_iter().collect(),
             });
             return ObservationOutcome::First { provenance };
         }
@@ -198,6 +264,7 @@ impl FactStore for InMemoryFactStore {
             value,
             provenance,
             count: 1,
+            origins: origin.into_iter().collect(),
         });
         ObservationOutcome::Diverged {
             provenance,
@@ -210,6 +277,31 @@ impl FactStore for InMemoryFactStore {
                 )),
             },
         }
+    }
+}
+
+impl FactStore for InMemoryFactStore {
+    fn observe(
+        &self,
+        entity: EntityId,
+        fact: Text,
+        value: Field,
+        provenance: ProvenanceId,
+        store: &ProvenanceStore,
+    ) -> ObservationOutcome {
+        self.record(entity, fact, value, provenance, store, None)
+    }
+
+    fn observe_from(
+        &self,
+        entity: EntityId,
+        fact: Text,
+        value: Field,
+        provenance: ProvenanceId,
+        store: &ProvenanceStore,
+        origin: Origin,
+    ) -> ObservationOutcome {
+        self.record(entity, fact, value, provenance, store, Some(origin))
     }
 
     fn facts(&self, entity: &EntityId) -> Vec<FactRecord> {
@@ -227,6 +319,7 @@ impl FactStore for InMemoryFactStore {
                             value: g.value.clone(),
                             provenance: g.provenance,
                             agreeing_count: g.count,
+                            origins: g.origins.clone(),
                         })
                         .collect(),
                 })
@@ -260,6 +353,79 @@ mod tests {
         store
             .register_source(SourceKey::Synthetic(tag.to_string()))
             .mint(Acquisition::LiveApi, Recovery::Allocated)
+    }
+
+    #[test]
+    fn equal_values_corroborate_only_across_distinct_items() {
+        let facts = InMemoryFactStore::new();
+        let store = ProvenanceStore::new();
+        let entity = EntityId::host("WORKSTATION01");
+        let value = Field::Text("evil.exe".into());
+        let (a, b) = (mint(&store, "a"), mint(&store, "b"));
+        fn from(item: &'static str) -> Origin {
+            Origin::new(item)
+        }
+
+        let first = facts.observe_from(entity, "x".into(), value.clone(), a, &store, from("disk"));
+        assert!(matches!(first, ObservationOutcome::First { .. }));
+        // The same item again is one witness repeating itself.
+        let again = facts.observe_from(entity, "x".into(), value.clone(), b, &store, from("disk"));
+        assert!(matches!(again, ObservationOutcome::Repeated { provenance } if provenance == a));
+        // Another item agrees: corroboration, two witnesses.
+        let other =
+            facts.observe_from(entity, "x".into(), value.clone(), b, &store, from("memory"));
+        assert!(matches!(
+            other,
+            ObservationOutcome::Corroborated {
+                agreeing_count: 2,
+                ..
+            }
+        ));
+
+        let record = &facts.facts(&entity)[0];
+        let items: Vec<&str> = record.observations[0]
+            .origins
+            .iter()
+            .map(|o| o.item.as_str())
+            .collect();
+        assert_eq!(items, ["disk", "memory"]);
+        assert_eq!(record.observations[0].agreeing_count, 2);
+
+        // A different value from a third item is a dispute, both kept.
+        let c = mint(&store, "c");
+        let diff = facts.observe_from(
+            entity,
+            "x".into(),
+            Field::Text("other".into()),
+            c,
+            &store,
+            from("usb").at(ForensicTimestamp::from_unix_secs(5)),
+        );
+        assert!(matches!(diff, ObservationOutcome::Diverged { .. }));
+        let record = &facts.facts(&entity)[0];
+        assert!(record.is_disputed());
+        assert_eq!(
+            record.observations[1].origins[0].observed_at,
+            Some(ForensicTimestamp::from_unix_secs(5))
+        );
+    }
+
+    #[test]
+    fn observe_without_an_origin_keeps_its_old_behaviour() {
+        let facts = InMemoryFactStore::new();
+        let store = ProvenanceStore::new();
+        let entity = EntityId::host("H");
+        let (a, b) = (mint(&store, "a"), mint(&store, "b"));
+        facts.observe(entity, "x".into(), Field::U64(1), a, &store);
+        let out = facts.observe(entity, "x".into(), Field::U64(1), b, &store);
+        assert!(matches!(
+            out,
+            ObservationOutcome::Corroborated {
+                agreeing_count: 2,
+                ..
+            }
+        ));
+        assert!(facts.facts(&entity)[0].observations[0].origins.is_empty());
     }
 
     #[test]
@@ -308,6 +474,7 @@ mod tests {
                 ObservationOutcome::Diverged { .. } => {
                     panic!("all six sources agree; must not diverge")
                 }
+                ObservationOutcome::Repeated { .. } => panic!("observe names no item"),
             });
         }
 

@@ -113,6 +113,15 @@ impl TriageSources {
         self.catalog.as_ref()
     }
 
+    /// These sources with the [`Acquisition`] their records carry set. Each evidence
+    /// item of a run keeps its own: a memory image next to a disk collection are two
+    /// `TriageSources`, each graded for how it was acquired.
+    #[must_use]
+    pub fn with_acquisition(mut self, acquisition: Acquisition) -> Self {
+        self.acquisition = Some(acquisition);
+        self
+    }
+
     /// The inventory of [`vfs`](Self::vfs), if one was built: parsers then locate their
     /// artifacts in one pass over it instead of walking the filesystem (ADR-0008).
     pub fn inventory(&self) -> Option<&Arc<dyn Inventory>> {

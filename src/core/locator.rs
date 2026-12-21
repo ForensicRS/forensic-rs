@@ -141,6 +141,12 @@ impl EvidenceLocator {
         Some(EvidenceLocator(self.0[..self.0.len() - 1].to_vec()))
     }
 
+    /// [`Self::to_source_key`] scoped to the evidence item `item`, so the same
+    /// path in two items of an investigation is two sources.
+    pub fn to_item_source_key(&self, item: &str) -> SourceKey {
+        self.to_source_key().in_item(item)
+    }
+
     /// Projects this locator into [`SourceKey`] for provenance/audit
     /// purposes -- a deliberate, one-way rendering via each segment's
     /// `Display`, never used for lookup or mounting.

@@ -147,6 +147,13 @@ impl EvidenceItem {
         &self.source_key
     }
 
+    /// `key` scoped to this item ([`SourceKey::Item`]): register a source
+    /// through it and the same path or key from another item stays a different
+    /// source.
+    pub fn scope(&self, key: SourceKey) -> SourceKey {
+        key.in_item(self.id.as_str())
+    }
+
     pub fn acquisition(&self) -> Option<Acquisition> {
         self.acquisition
     }
@@ -285,6 +292,25 @@ mod tests {
         );
         assert!(item.sources().is_ok());
         assert!(item.is_resolved());
+    }
+
+    #[test]
+    fn a_key_scoped_to_two_items_is_two_sources() {
+        let store = crate::provenance::ProvenanceStore::new();
+        let (a, b) = (working_item("host1"), working_item("host2"));
+        let key = || SourceKey::Path("C:/Windows/System32/config/SYSTEM".to_string());
+        let mint = |k: SourceKey| {
+            store.register_source(k).mint(
+                Acquisition::ImageRead,
+                crate::provenance::Recovery::Allocated,
+            )
+        };
+        let (sa, sb) = (mint(a.scope(key())), mint(b.scope(key())));
+        let again = mint(a.scope(a.scope(key())));
+        assert_ne!(sa, sb);
+        assert_eq!(sa, again);
+        assert_eq!(a.scope(key()).item(), Some("host1"));
+        assert_eq!(key().item(), None);
     }
 
     #[test]

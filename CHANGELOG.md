@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.14.0] - Unreleased
 
 ### Added
+- Several evidence items in one investigation (memory-source items 33, 34, 35, 39):
+  `SourceKey::Item` (`SourceKey::in_item`, `EvidenceItem::scope`, `EvidenceLocator::to_item_source_key`)
+  so the same path or key in two items is two sources; `FactStore::observe_from` with an `Origin`
+  (item and observation time): equal values corroborate only across distinct items, the same item
+  again is `ObservationOutcome::Repeated`, and `FactObservation::origins` lists the witnesses;
+  `TriageSources::with_acquisition`; `pipeline::evidence_run::EvidenceRun`, one pass per item over
+  its own sources and acquisition, on a shared provenance store, `FactStore` and `TimelineStore`.
+  `observe` is unchanged. Confidence raised by independent agreement is not done.
 - `Registry::key_cell` / `RegKey::key_cell`: the key's cell offset in its hive (`None` by default). `RegistryCollector` exports it as `registry.key.cell` (`dictionary::REGISTRY_KEY_CELL`) and `memory::record_locus` reads it back as `Locus::Hive { cell, value_index: 0 }`.
 
 - `MemoryImage::source_key` (defaulted to `None`): the capture's own `SourceKey`, so a parser mints
