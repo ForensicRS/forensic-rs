@@ -96,6 +96,11 @@ impl AnomalyFlags {
     /// near-match), not taken from authoritative type information (symbols). Caps confidence at
     /// `Low`, like every other flag.
     pub const INFERRED_LAYOUT: Self = Self(1 << 7);
+    /// A date no real host could have recorded (see
+    /// [`ForensicTimestamp::is_implausible`](crate::utils::time::ForensicTimestamp::is_implausible)):
+    /// corrupt, or forged. [`ForensicData`](crate::data::ForensicData) sets it itself when such a
+    /// date is added as a field.
+    pub const IMPLAUSIBLE_TIMESTAMP: Self = Self(1 << 8);
 
     pub const fn bits(self) -> u32 {
         self.0
@@ -118,7 +123,7 @@ impl AnomalyFlags {
     /// without the caller pattern-matching every constant. Names are part of
     /// the wire contract -- they may be added to, never renamed.
     pub fn names(self) -> impl Iterator<Item = &'static str> {
-        const NAMED: [(AnomalyFlags, &str); 8] = [
+        const NAMED: [(AnomalyFlags, &str); 9] = [
             (AnomalyFlags::CHECKSUM_MISMATCH, "checksum_mismatch"),
             (AnomalyFlags::STALE_REFERENCE, "stale_reference"),
             (AnomalyFlags::REFERENCE_CYCLE, "reference_cycle"),
@@ -127,6 +132,7 @@ impl AnomalyFlags {
             (AnomalyFlags::TRUNCATED, "truncated"),
             (AnomalyFlags::SOURCE_DIVERGENCE, "source_divergence"),
             (AnomalyFlags::INFERRED_LAYOUT, "inferred_layout"),
+            (AnomalyFlags::IMPLAUSIBLE_TIMESTAMP, "implausible_timestamp"),
         ];
         NAMED
             .into_iter()

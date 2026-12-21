@@ -6,7 +6,7 @@ use serde::{Serialize, ser::SerializeMap};
 use crate::{
     field::{Field, FieldAccess, Ip, Text},
     prelude::{Artifact, *},
-    provenance::ProvenanceId,
+    provenance::{AnomalyDetail, AnomalyFlags, ProvenanceId},
     utils::time::ForensicTimestamp,
 };
 
@@ -74,10 +74,25 @@ impl ForensicData {
     pub fn field_mut(&mut self, field_name: &str) -> Option<&mut Field> {
         self.fields.get_mut(field_name)
     }
+    /// Records [`AnomalyFlags::IMPLAUSIBLE_TIMESTAMP`] when a field being added is a date no host
+    /// could have written. Every way of adding a field goes through here.
+    fn check_date(&mut self, field_name: &str, value: &Field) {
+        if let Field::Date(time) = value
+            && time.is_implausible()
+        {
+            self.anomalies.add_detail(AnomalyDetail::new(
+                AnomalyFlags::IMPLAUSIBLE_TIMESTAMP,
+                "implausible_timestamp",
+                format!("{field_name}: {time}"),
+            ));
+        }
+    }
+
     pub fn add_field(&mut self, field_name: &'static str, field_value: Field) {
         self.insert(Text::Borrowed(field_name), field_value);
     }
     pub fn insert(&mut self, field_name: Text, field_value: Field) {
+        self.check_date(&field_name, &field_value);
         self.fields.insert(field_name, field_value);
     }
     /// Obtains the field value as `i64`, converting and storing in-place if needed.
@@ -225,7 +240,7 @@ impl ForensicData {
 
     /// Ergonomic setter: insert a field using `Into<Field>` conversion.
     pub fn set(&mut self, field_name: &'static str, value: impl Into<Field>) {
-        self.fields.insert(Text::Borrowed(field_name), value.into());
+        self.insert(Text::Borrowed(field_name), value.into());
     }
 
     /// Ergonomic setter for a value whose provenance was tracked separately
@@ -382,7 +397,9 @@ impl ForensicData {
     /// Merge all fields from another `ForensicData` into this one.
     /// Existing keys are overwritten.
     pub fn extend_from(&mut self, other: ForensicData) {
-        self.fields.extend(other.fields);
+        for (name, value) in other.fields {
+            self.insert(name, value);
+        }
     }
 
     /// Number of fields stored.

@@ -244,6 +244,24 @@ impl ForensicTimestamp {
         )
     }
 
+    /// Whether this is a date no real host could have recorded: before 1980 or from 2100 on. The
+    /// zero of a source format (FILETIME, Unix, OLE Automation, HFS+) is not: it means "not set".
+    pub fn is_implausible(self) -> bool {
+        const FIRST_PLAUSIBLE: i64 = 315_532_800; // 1980-01-01T00:00:00Z
+        const PAST_PLAUSIBLE: i64 = 4_102_444_800; // 2100-01-01T00:00:00Z
+        const UNSET: [i64; 4] = [
+            0,
+            -11_644_473_600, // FILETIME and WebKit
+            -2_209_161_600,  // OLE Automation
+            -HFS_UNIX_EPOCH_SECONDS,
+        ];
+        let seconds = self.utc_seconds();
+        if UNSET.contains(&seconds) && self.nanoseconds() == 0 {
+            return false;
+        }
+        !(FIRST_PLAUSIBLE..PAST_PLAUSIBLE).contains(&seconds)
+    }
+
     pub fn from_win_filetime(filetime: u64) -> Self {
         let unix_ticks = filetime as i128 - FILETIME_UNIX_EPOCH_TICKS;
         let seconds = unix_ticks.div_euclid(FILETIME_TICKS_PER_SECOND);
