@@ -1,5 +1,6 @@
 #[cfg(test)]
 pub(crate) mod capable_test_fs;
+pub mod casefold;
 pub mod chroot;
 pub mod container;
 pub mod glob;
@@ -9,6 +10,7 @@ pub mod stdfs;
 pub mod walk;
 pub mod window;
 
+pub use casefold::CaseFoldFs;
 pub use chroot::ChRootFileSystem;
 pub use container::{ContainerFs, DescentPolicy};
 pub use mount::{MountTable, OverlayFs};

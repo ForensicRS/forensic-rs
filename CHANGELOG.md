@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `CaseFoldFs` (`core::fs::casefold`): a case-insensitive view of a case-sensitive file system,
+  for Windows evidence read on Linux (a triage extracted as `WINDOWS`, read as `Windows`).
+  Each component is tried as spelled first and folded through the directory listings only when
+  it does not exist, so an exact name always wins; two entries that differ only in case with no
+  exact match are an error naming them, not a guess; the fold is NTFS's (simple per-character
+  upper case, no normalization); only names the wrapped file system listed are used; caches are
+  capped. Over a file system that is already insensitive it passes every call through.
+- `StdVirtualFS::case_sensitivity` reports what the host does, probed at the evidence folder
+  (`probe_case_sensitivity`: swap the case of a real entry's name and see whether it is the same
+  file). It used to report the trait default, `Insensitive`, on every host; on Linux it is now
+  `Sensitive`, so `Glob` and `ChRootFileSystem` see the real behaviour.
 - `WindowsArtifacts::LogFile` for the NTFS transaction log (`$LogFile`), next to `UsnJrnl`.
 - `FileSystem::read_link` (defaulted to `unsupported`): the target stored in a symlink, as the
   evidence records it, never resolved. `StdVirtualFS` implements it (a confined one resolves only
