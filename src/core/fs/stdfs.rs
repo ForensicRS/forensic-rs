@@ -4,8 +4,8 @@ use crate::{
     core::path::{FPath, FPathBuf},
     err::{ForensicError, ForensicResult},
     traits::vfs::{
-        DirEntry, FileAttributes, FileSystem, MacbTimes, SourceKind, VFileType, VMetadata,
-        VirtualFile,
+        CaseSensitivity, DirEntry, FileAttributes, FileSystem, MacbTimes, SourceKind, VFileType,
+        VMetadata, VirtualFile,
     },
     utils::time::ForensicTimestamp,
 };
@@ -68,6 +68,8 @@ struct ConfinedRoot {
     given: std::path::PathBuf,
     /// Canonical: where links are resolved from.
     real: std::path::PathBuf,
+    /// Whether the host treats names that differ in case as one, probed at the root.
+    sensitivity: CaseSensitivity,
 }
 
 /// The most symlinks one confined path may go through, as Linux's `MAXSYMLINKS`.
@@ -86,6 +88,7 @@ impl StdVirtualFS {
             root: Some(ConfinedRoot {
                 given: std::path::absolute(root)?,
                 real: std::fs::canonicalize(root)?,
+                sensitivity: probe_case_sensitivity(root),
             }),
         })
     }
@@ -109,6 +112,72 @@ impl StdVirtualFS {
             })?;
         resolve_in_root(&root.real, relative)
     }
+}
+
+/// Whether the directory `dir` is on a file system that treats names differing only in case as
+/// one. It takes an entry of the directory whose name has a letter, swaps the case of its ASCII
+/// letters and looks the result up: found as the same file means insensitive, not found means
+/// sensitive, and found as another file (both spellings exist) means sensitive. A directory with
+/// no such entry cannot say, and gets the platform's usual answer (insensitive on Windows and
+/// macOS, sensitive elsewhere). A per-directory setting (Windows, ext4 casefold) is the
+/// directory's own; a caller that needs another directory's answer probes that one.
+pub fn probe_case_sensitivity(dir: &std::path::Path) -> CaseSensitivity {
+    let default = if cfg!(any(windows, target_os = "macos")) {
+        CaseSensitivity::Insensitive
+    } else {
+        CaseSensitivity::Sensitive
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return default;
+    };
+    // Sorted, and bounded: the answer does not depend on the host's listing order.
+    let mut names: Vec<std::ffi::OsString> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .take(4096)
+        .collect();
+    names.sort();
+    for name in names.iter().filter_map(|n| n.to_str()) {
+        let swapped: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_lowercase() {
+                    c.to_ascii_uppercase()
+                } else if c.is_ascii_uppercase() {
+                    c.to_ascii_lowercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+        if swapped == name {
+            continue;
+        }
+        let Ok(original) = std::fs::symlink_metadata(dir.join(name)) else {
+            continue;
+        };
+        return match std::fs::symlink_metadata(dir.join(&swapped)) {
+            Ok(other) if same_file(&original, &other) => CaseSensitivity::Insensitive,
+            Ok(_) => CaseSensitivity::Sensitive,
+            Err(e) if e.kind() == ErrorKind::NotFound => CaseSensitivity::Sensitive,
+            Err(_) => continue,
+        };
+    }
+    default
+}
+
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+/// Without file identities, the same type, size and modification time are taken as the same
+/// file: two different files with all three equal would need to differ in case only, which is
+/// the question being asked.
+#[cfg(not(unix))]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    a.file_type() == b.file_type() && a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 
 /// `relative` resolved inside `root` with chroot semantics (see [`StdVirtualFS`]): a path with
@@ -371,6 +440,20 @@ impl FileSystem for StdVirtualFS {
         SourceKind::Live
     }
 
+    /// What the host does, probed (see [`probe_case_sensitivity`]): the evidence folder's
+    /// volume when confined, the temporary directory's otherwise. A Windows collection read on
+    /// Linux reports `Sensitive`; wrap it in [`CaseFoldFs`](crate::core::fs::CaseFoldFs) to read
+    /// it with Windows spellings.
+    fn case_sensitivity(&self) -> CaseSensitivity {
+        match &self.root {
+            Some(root) => root.sensitivity,
+            None => {
+                static HOST: std::sync::OnceLock<CaseSensitivity> = std::sync::OnceLock::new();
+                *HOST.get_or_init(|| probe_case_sensitivity(&std::env::temp_dir()))
+            }
+        }
+    }
+
     /// The link itself is read, never followed; its parent resolves as [`open`](Self::open)
     /// resolves it (inside the root, when confined). The target comes back as stored, so an
     /// absolute target names a path of the evidence, not of the host.
@@ -397,6 +480,94 @@ impl FileSystem for StdVirtualFS {
         }
         let target = std::fs::read_link(&link)?;
         Ok(FPathBuf::from(target.to_string_lossy().into_owned()))
+    }
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+    use crate::core::fs::{CaseFoldFs, ChRootFileSystem};
+    use crate::traits::vfs::FileSystemExt;
+    use std::sync::Arc;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("forensic_rs_case_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_probe_says_what_the_host_does() {
+        let dir = temp("probe");
+        std::fs::write(dir.join("Probe_Case.txt"), b"x").unwrap();
+        // The independent check: does the swapped spelling open?
+        let expected = if std::fs::metadata(dir.join("pROBE_cASE.TXT")).is_ok() {
+            CaseSensitivity::Insensitive
+        } else {
+            CaseSensitivity::Sensitive
+        };
+        assert_eq!(probe_case_sensitivity(&dir), expected);
+        assert_eq!(
+            StdVirtualFS::confined_to(&dir).unwrap().case_sensitivity(),
+            expected
+        );
+        // The same answer however many times, whatever the listing order.
+        assert_eq!(probe_case_sensitivity(&dir), expected);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_directory_that_cannot_say_gets_the_platform_default() {
+        let dir = temp("empty");
+        let expected = if cfg!(any(windows, target_os = "macos")) {
+            CaseSensitivity::Insensitive
+        } else {
+            CaseSensitivity::Sensitive
+        };
+        assert_eq!(probe_case_sensitivity(&dir), expected);
+        // An entry with no letters cannot say either.
+        std::fs::write(dir.join("123"), b"x").unwrap();
+        assert_eq!(probe_case_sensitivity(&dir), expected);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_spellings_that_are_two_files_are_sensitive() {
+        let dir = temp("twins");
+        std::fs::write(dir.join("Twin"), b"a").unwrap();
+        // Only a case-sensitive file system can hold both.
+        if std::fs::write(dir.join("tWIN"), b"b").is_ok()
+            && std::fs::read(dir.join("Twin")).unwrap() == b"a"
+        {
+            assert_eq!(probe_case_sensitivity(&dir), CaseSensitivity::Sensitive);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Windows collection extracted with capitals, read with Windows spellings, through a
+    /// chroot and the folding view: it works whatever the host does.
+    #[test]
+    fn a_collection_in_capitals_reads_with_windows_spellings_on_any_host() {
+        let dir = temp("collection");
+        std::fs::create_dir_all(dir.join("WINDOWS/System32/config")).unwrap();
+        std::fs::write(dir.join("WINDOWS/System32/config/SYSTEM"), b"hive").unwrap();
+        let root = ChRootFileSystem::new(
+            dir.to_string_lossy().into_owned(),
+            Arc::new(StdVirtualFS::confined_to(&dir).unwrap()),
+        );
+        let view = CaseFoldFs::new(Arc::new(root));
+        assert_eq!(view.case_sensitivity(), CaseSensitivity::Insensitive);
+        assert_eq!(
+            view.read_all(FPath::new("C:\\Windows\\System32\\config\\SYSTEM"))
+                .unwrap(),
+            b"hive"
+        );
+        assert!(view.exists(FPath::new("windows/SYSTEM32/CONFIG/system")));
+        assert!(!view.exists(FPath::new("windows/system32/config/software")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
