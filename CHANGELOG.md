@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.14.0] - Unreleased
 
+### Changed
+- A definition that matches more keys than the registry collector's cap is now reported as
+  `ForensicError::LimitExceeded` (it was `Other`), so a cap can be told from damage.
+
 ### Added
+- `RegistryCollector::with_max_keys` sets how many keys of one definition are collected
+  (`MAX_KEYS_PER_DEFINITION`, 10,000, by default).
 - `ForensicRows::incomplete_scan` (`None` by default) and `IncompleteScan { skipped, truncated }`: a
   row cursor can say it lost data, which until now only a log could. `IncompleteScan::into_error`
   turns it into a `Corrupt` error for a parser's record stream; `RowIterator::incomplete_scan` keeps

@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use crate::artifact::{Artifact, RegistryArtifacts};
 use crate::catalog::{ArtifactCatalog, ArtifactSource, Os, expand};
+use crate::core::limits::LimitExceeded;
 use crate::data::ForensicData;
 use crate::dictionary::{
     ARTIFACT_DEFINITION, REGISTRY_DATA_BYTES, REGISTRY_DATA_STRINGS, REGISTRY_DATA_TYPE,
@@ -34,9 +35,10 @@ use crate::traits::registry::{KeyPath, RegValue, Registry, RegistryExt};
 /// Registration id of [`RegistryCollector`].
 pub const PARSER_ID: &str = "core.registry_collector";
 
-/// At most this many keys are collected for one definition. A pattern like `HKU\*\Software\**`
-/// would otherwise copy whole hives; past the cap the definition is truncated, with an `Err`
-/// item that says so.
+/// At most this many keys are collected for one definition, unless
+/// [`RegistryCollector::with_max_keys`] says otherwise. A pattern like `HKU\*\Software\**`
+/// would otherwise copy whole hives; past the cap the definition is truncated, with a
+/// [`ForensicError::LimitExceeded`] item that says so.
 pub const MAX_KEYS_PER_DEFINITION: usize = 10_000;
 
 /// The fields of a `core.registry_collector` record: one per key (no value fields) or per value.
@@ -68,11 +70,13 @@ pub const FIELDS: &[FieldSpec] = &[
 /// Stateless (`&self`); needs a registry and a catalog, and declines without either.
 pub struct RegistryCollector {
     descriptor: ParserDescriptor,
+    max_keys: usize,
 }
 
 impl Default for RegistryCollector {
     fn default() -> Self {
         Self {
+            max_keys: MAX_KEYS_PER_DEFINITION,
             descriptor: ParserDescriptor::new(
                 PARSER_ID,
                 "Registry collector",
@@ -90,6 +94,14 @@ impl Default for RegistryCollector {
 impl RegistryCollector {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Collects up to `max_keys` keys of each definition instead of
+    /// [`MAX_KEYS_PER_DEFINITION`]. Memory grows with it, and so does the output, so two runs
+    /// with different caps are not the same run.
+    pub fn with_max_keys(mut self, max_keys: usize) -> Self {
+        self.max_keys = max_keys;
+        self
     }
 }
 
@@ -131,7 +143,12 @@ impl ArtifactParserFactory for RegistryCollector {
         };
         let empty = HostProfile::default();
         let host_profile = ctx.host_profile().unwrap_or(&empty);
-        let (targets, mut head) = plan(registry.as_ref(), catalog.as_ref(), host_profile);
+        let (targets, mut head) = plan(
+            registry.as_ref(),
+            catalog.as_ref(),
+            host_profile,
+            self.max_keys,
+        );
 
         let host = ctx.host().to_string();
         let acquisition = ctx.acquisition();
@@ -268,6 +285,7 @@ fn plan(
     registry: &dyn Registry,
     catalog: &dyn ArtifactCatalog,
     host: &HostProfile,
+    max_keys: usize,
 ) -> (Plan, Vec<ForensicResult<ForensicData>>) {
     let mut targets: Plan = BTreeMap::new();
     let mut errors: Vec<ForensicResult<ForensicData>> = Vec::new();
@@ -317,18 +335,17 @@ fn plan(
                 Err(e) => errors.push(at(&value.key, e)),
             }
         }
-        if found.len() > MAX_KEYS_PER_DEFINITION {
-            errors.push(Err(ForensicError::other(
-                PARSER_ID,
-                format!(
-                    "{}: {} keys match, more than {MAX_KEYS_PER_DEFINITION}; only the first \
-                     {MAX_KEYS_PER_DEFINITION} by path were collected",
-                    def.name,
-                    found.len()
-                ),
-            )));
+        if found.len() > max_keys {
+            errors.push(Err(ForensicError::limit_exceeded(
+                "core.registry_collector (only the first keys of this definition by path were collected)",
+                LimitExceeded::EntriesPerContainer {
+                    at: found.len() as u64,
+                    max: max_keys as u64,
+                },
+            )
+            .with_path(def.name.as_ref())));
             found.sort_by(|a, b| a.0.cmp(&b.0));
-            found.truncate(MAX_KEYS_PER_DEFINITION);
+            found.truncate(max_keys);
         }
         for (key, sid) in found {
             targets.entry(key).or_insert_with(|| Target {
@@ -541,6 +558,41 @@ mod tests {
             .catalog(catalog())
             .acquisition(Acquisition::ImageRead)
             .build()
+    }
+
+    /// A cap of the collector's own is a limit, not damage, and whoever reads the error can tell
+    /// which definition it cut.
+    #[test]
+    fn a_definition_past_the_cap_is_cut_and_says_so_as_a_limit() {
+        let mut reg = registry();
+        for i in 0..3 {
+            reg.add_key(&format!(r"HKLM\Software\Capped\{i}"));
+        }
+        let catalog = SliceCatalog::new(vec![def(
+            "Capped",
+            keys(&[Cow::Borrowed(r"HKEY_LOCAL_MACHINE\Software\Capped\*")]),
+        )])
+        .unwrap();
+        let sources = TriageSources::builder()
+            .registry(Arc::new(reg))
+            .catalog(Arc::new(catalog))
+            .acquisition(Acquisition::ImageRead)
+            .build();
+        let triage = TriageContext::new("HOST", "t");
+        let cancellation = CancellationToken::new();
+        let ctx = ParseContext::new(&sources, &triage, &cancellation);
+        let parser = RegistryCollector::new().with_max_keys(2);
+        let items = collect_run(parser.open(&ctx).unwrap()).unwrap();
+        let errors: Vec<&ForensicError> = items.iter().filter_map(|i| i.as_ref().err()).collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].kind(), crate::err::ErrorKind::LimitExceeded);
+        let text = errors[0].to_string();
+        assert!(
+            text.contains("Capped") && text.contains("limit 2"),
+            "{text}"
+        );
+        // The parent of the pattern and its three keys match; two are read.
+        assert!(items.len() - errors.len() <= 2, "{}", items.len());
     }
 
     fn text<'a>(data: &'a ForensicData, field: &str) -> Option<&'a str> {
