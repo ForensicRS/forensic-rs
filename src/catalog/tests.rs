@@ -534,6 +534,9 @@ fn an_all_wildcard_file_name_or_a_directory_gives_no_name_to_search() {
         globs: vec![
             glob(r"\Windows\Temp\*", false),
             glob(r"\Users\*\AppData\**", false),
+            // A depth-limited `**` is a wildcard too, not the name "anything ending in 10".
+            glob(r"\Windows\System32\Tasks\**10", false),
+            glob(r"\Logs\**3", false),
             glob(r"\Windows\Tasks", true),
             glob(r"\Windows\Prefetch\*.pf", false),
         ],

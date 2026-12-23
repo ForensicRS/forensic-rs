@@ -83,7 +83,7 @@ impl LocatedFiles {
 }
 
 /// The file-name patterns `expansion`'s file globs end in, with the definition each comes from.
-/// A last component made only of wildcards (`*`, `**`) names nothing, and a `PATH` source names
+/// A last component made only of wildcards (`*`, `**`, `**10`) names nothing, and a `PATH` source names
 /// directories, so neither gives a pattern.
 pub fn file_name_patterns(expansion: &Expansion) -> Vec<(String, Text)> {
     let mut out = BTreeSet::new();
@@ -91,7 +91,11 @@ pub fn file_name_patterns(expansion: &Expansion) -> Vec<(String, Text)> {
         let Some(last) = glob.pattern.rsplit(['\\', '/']).next() else {
             continue;
         };
-        if last.chars().all(|c| matches!(c, '*' | '?')) {
+        // `**10`, a depth-limited `**`, names nothing either.
+        let depth_limited = last
+            .strip_prefix("**")
+            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+        if depth_limited || last.chars().all(|c| matches!(c, '*' | '?')) {
             continue;
         }
         out.insert((last.to_string(), glob.artifact.clone()));

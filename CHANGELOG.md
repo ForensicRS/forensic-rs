@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.14.0] - Unreleased
 
+### Fixed
+- `catalog::file_name_patterns` no longer takes a depth-limited `**` (`Tasks\**10`) for a file name,
+  so the name search no longer finds every file whose name ends in the depth.
+
 ### Changed
 - A definition that matches more keys than the registry collector's cap is now reported as
   `ForensicError::LimitExceeded` (it was `Other`), so a cap can be told from damage.
